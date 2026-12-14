@@ -7,6 +7,22 @@ import math
 
 # Reviewed upstream git blob; do not relax without reviewing probe internals.
 PROBE_BLOB = "b295dac262679e260a0dfc4ad09e3d27bba055eb"
+LEGACY_PROBE_BLOB = "c467e181e4d54e3c656e57897912cef2c7459baa"
+LEGACY_ROTARY_BLOB = "40db4a50316ec2746b0f392644d9cb141d25659c"
+
+
+class LegacyBound:
+    """Expose the older session endpoint under the modern adapter name."""
+    def __init__(self, session):
+        self.session = session
+
+    @property
+    def z_min_position(self):
+        return self.session.z_position
+
+    @z_min_position.setter
+    def z_min_position(self, value):
+        self.session.z_position = value
 STATIONS = (-10., -5., 0., 5., 30., 75., 135., 200.)
 ANGLES = (0., 90., 180., 270.)
 FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
@@ -31,9 +47,14 @@ def reviewed_helper(probe):
     if type(probe).__name__ != "PrinterProbe":
         raise ValueError("Only standard [probe] supported")
     actual = git_blob(inspect.getfile(type(probe)))
+    if actual == LEGACY_PROBE_BLOB:
+        session = probe.probe_session
+        if (type(session).__name__ != "ProbeSessionHelper"
+            or session.multi_probe_pending):
+            raise ValueError("Unsupported or busy legacy probe session")
+        return LegacyBound(session)
     if actual != PROBE_BLOB:
-        raise ValueError("Unsupported probe.py blob %s (expected %s)" %
-                         (actual, PROBE_BLOB))
+        raise ValueError("Unsupported probe.py blob %s" % actual)
     wrapper = probe.mcu_probe
     helper = wrapper.homing_helper
     if (type(wrapper).__name__ != "ProbeEndstopWrapper"
@@ -69,8 +90,10 @@ class CylProbeScan:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object("gcode")
-        self.center = tuple(config.getfloat(k) for k in
-                            ("transition_x","shaft_y","shaft_z"))
+        self.point_only = config.getboolean("point_only", False)
+        self.center = ((0.,0.,0.) if self.point_only else
+                       tuple(config.getfloat(k) for k in
+                             ("transition_x","shaft_y","shaft_z")))
         self.xmin,self.xmax,self.ymin,self.ymax = (
             config.getfloat(k) for k in ("x_min","x_max","y_min","y_max"))
         self.clearance = config.getfloat("clearance_z")
@@ -89,7 +112,12 @@ class CylProbeScan:
             self.xmin < self.xmax and self.ymin < self.ymax
             and self.floor < self.clearance):
             raise config.error("Invalid cyl_probe_scan envelope")
-        self.points = list(nominal_plan(self.center))
+        self.points = [] if self.point_only else list(nominal_plan(self.center))
+        self.a_accel = config.getfloat("a_accel", 30., above=0., maxval=180.)
+        if not math.isfinite(self.a_accel):
+            raise config.error("Invalid rotary acceleration")
+        self.rotary = None
+        self.legacy_rotary = False
         self.rows = []
         self.index = 0
         self.armed = False
@@ -115,9 +143,9 @@ class CylProbeScan:
             self.invalidate()
 
     def _watch_motors(self, th):
-        rotary = self.printer.lookup_object('manual_stepper '+self.rotary_name)
+        rotary = self.rotary
         enable = self.printer.lookup_object('stepper_enable')
-        for stepper in list(th.get_kinematics().get_steppers())+list(rotary.get_steppers()):
+        for stepper in list(th.get_kinematics().get_steppers())+(list(rotary.get_steppers()) if rotary is not None else []):
             name = stepper.get_name()
             tracker = enable.lookup_enable(name)
             if not tracker.is_motor_enabled():
@@ -130,13 +158,24 @@ class CylProbeScan:
         th = self.printer.lookup_object("toolhead")
         probe = self.printer.lookup_object("probe")
         helper = reviewed_helper(probe)
-        rotary = self.printer.lookup_object("manual_stepper "+self.rotary_name)
-        axes = th.get_extra_axes()
-        if rotary not in axes or rotary.get_axis_gcode_id() != "A":
-            raise ValueError("Register configured rotary stepper as A first")
-        idx = axes.index(rotary)
-        if idx < 4:
-            raise ValueError("Unexpected A index")
+        self.rotary = None
+        self.legacy_rotary = False
+        idx = 4
+        if not self.point_only:
+            rotary = self.printer.lookup_object("manual_stepper "+self.rotary_name)
+            self.rotary = rotary
+            if isinstance(helper, LegacyBound):
+                if (type(rotary).__name__ != "ManualStepper"
+                    or git_blob(inspect.getfile(type(rotary))) != LEGACY_ROTARY_BLOB):
+                    raise ValueError("Unreviewed legacy manual_stepper")
+                self.legacy_rotary = True
+            else:
+                axes = th.get_extra_axes()
+                if rotary not in axes or rotary.get_axis_gcode_id() != "A":
+                    raise ValueError("Register configured rotary stepper as A first")
+                idx = axes.index(rotary)
+                if idx < 4:
+                    raise ValueError("Unexpected A index")
         offsets = probe.get_offsets()
         if len(offsets) != 3 or not all(math.isfinite(v) for v in offsets):
             raise ValueError("Invalid probe offsets")
@@ -153,7 +192,12 @@ class CylProbeScan:
         st = th.get_status(self.printer.get_reactor().monotonic())
         if not set("xyz").issubset(st["homed_axes"]):
             raise ValueError("XYZ must be homed")
-        p = th.get_position()
+        p = list(th.get_position())
+        if self.point_only or self.legacy_rotary:
+            if self.legacy_rotary:
+                self.rotary.sync_print_time()
+                th.wait_moves()
+            p = p[:4] + [0. if self.point_only else self.rotary.get_position()[0]]
         if len(p) <= idx or not all(math.isfinite(v) for v in p):
             raise ValueError("Invalid toolhead position")
         if require_clear and p[2] < self.clearance-1e-5:
@@ -183,11 +227,14 @@ class CylProbeScan:
         p,st = self._state(th,idx)
         for point in self.points:
             self._bounds(point,offset,helper,st)
-        rotary = self.printer.lookup_object("manual_stepper "+self.rotary_name)
-        for a in ANGLES:
-            if ((rotary.pos_min is not None and a < rotary.pos_min)
-                or (rotary.pos_max is not None and a > rotary.pos_max)):
-                raise ValueError("Scan A outside configured rotary limits")
+        rotary = self.rotary
+        if rotary is not None:
+            if self.legacy_rotary and not (-.002 <= p[idx] <= 270.002):
+                raise ValueError("Legacy rotary must remain in approved 0..270 degree arc")
+            for a in ANGLES:
+                lo,hi = getattr(rotary,"pos_min",None),getattr(rotary,"pos_max",None)
+                if ((lo is not None and a < lo) or (hi is not None and a > hi)):
+                    raise ValueError("Scan A outside configured rotary limits")
         return th,probe,helper,idx,offset,p,st
 
     def check(self,gcmd):
@@ -196,7 +243,7 @@ class CylProbeScan:
         except (ValueError,AttributeError,OSError,KeyError,TypeError) as e:
             raise gcmd.error(str(e))
         gcmd.respond_info("CYL_CHECK: reviewed probe API, %d nominal points; "
-                          "A index=%d A=%.4f Z=%.4f Z offset=%.4f. "
+                           "A index=%d A=%.4f Z=%.4f Z offset=%.4f. "
                           "Software checks only; operator must verify entire swept envelope."
                           %(len(self.points),idx,p[idx],p[2],offset))
 
@@ -228,6 +275,17 @@ class CylProbeScan:
         if not self.armed:
             raise ValueError("Not armed; inspect state and re-index before rearming")
 
+    def _rotate(self,th,idx,a):
+        if self.point_only:
+            raise ValueError("Point-only mode cannot rotate")
+        if self.legacy_rotary:
+            if a not in ANGLES:
+                raise ValueError("Legacy rotation outside reviewed scan angles")
+            self.rotary.do_move(a,self.a_speed,self.a_accel,sync=True)
+        else:
+            th.manual_move([None]*idx+[a],self.a_speed)
+        th.wait_moves()
+
     def _measure(self,gcmd,point,move):
         self._require_armed()
         th,probe,helper,idx,offset,p,st = self._preflight()
@@ -242,8 +300,7 @@ class CylProbeScan:
             th.manual_move([None,None,self.clearance],self.z_speed)
             th.wait_moves()
             self._require_armed()
-            th.manual_move([None]*idx+[a],self.a_speed)
-            th.wait_moves()
+            self._rotate(th,idx,a)
             self._require_armed()
             th.manual_move([x,y,None],self.xy_speed)
             th.wait_moves()
@@ -254,7 +311,9 @@ class CylProbeScan:
         self._bounds(point,offset,helper,st,p[2])
         result = bounded_probe(probe,helper,cmd,lo)
         self._require_armed()
-        xyz = (result.bed_x,result.bed_y,result.bed_z)
+        # Older native sessions report trigger coordinates, not bed contact.
+        xyz = ((result[0],result[1],result[2]-offset) if isinstance(helper,LegacyBound)
+               else (result.bed_x,result.bed_y,result.bed_z))
         if not all(math.isfinite(v) for v in xyz):
             raise ValueError("Nonfinite probe result")
         p,_ = self._state(th,idx,False)
@@ -286,6 +345,8 @@ class CylProbeScan:
         gcmd.respond_info("CYL_TEST_POINT: %.6f,%.6f,%.6f,%.6f"%row)
 
     def run(self,gcmd):
+        if self.point_only:
+            raise gcmd.error("Point-only mode: automated scan disabled")
         count = gcmd.get_int("COUNT",1,minval=1,maxval=len(self.points))
         if count > 1 and gcmd.get_int("CONFIRM",0) != 1:
             raise gcmd.error("Multiple points require CONFIRM=1")
