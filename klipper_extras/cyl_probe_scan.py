@@ -93,6 +93,8 @@ class CylProbeScan:
         self.rows = []
         self.index = 0
         self.armed = False
+        self.test_passed = False
+        self.watched_enables = set()
         self.fault = None
         for event in ("klippy:shutdown","stepper_enable:motor_off",
                       "klippy:disconnect","homing:home_rails_begin"):
@@ -107,6 +109,22 @@ class CylProbeScan:
     def invalidate(self,*args):
         self.armed = False
         self.fault = "Homing, shutdown, disconnect or motor-off event"
+
+    def _motor_state(self, print_time, enabled):
+        if not enabled:
+            self.invalidate()
+
+    def _watch_motors(self, th):
+        rotary = self.printer.lookup_object('manual_stepper '+self.rotary_name)
+        enable = self.printer.lookup_object('stepper_enable')
+        for stepper in th.get_kinematics().get_steppers()+rotary.get_steppers():
+            name = stepper.get_name()
+            tracker = enable.lookup_enable(name)
+            if not tracker.is_motor_enabled():
+                raise ValueError('Motor not enabled: '+name)
+            if name not in self.watched_enables:
+                tracker.register_state_callback(self._motor_state)
+                self.watched_enables.add(name)
 
     def _objects(self):
         th = self.printer.lookup_object("toolhead")
@@ -188,7 +206,8 @@ class CylProbeScan:
         if gcmd.get_int("CONFIRM",0) != 1:
             raise gcmd.error("CONFIRM=1 asserts physical A index zero and reviewed clearance/envelope")
         try:
-            *_,idx,offset,p,st = self._preflight()
+            th,_,_,idx,offset,p,st = self._preflight()
+            self._watch_motors(th)
             if abs(p[idx]) > .001:
                 raise ValueError("Arm requires physically indexed A=0")
         except (ValueError,AttributeError,OSError,KeyError,TypeError) as e:
@@ -197,6 +216,7 @@ class CylProbeScan:
             raise gcmd.error("Dump existing rows before ARM RESET=1")
         self.rows = []
         self.index = 0
+        self.test_passed = False
         self.fault = None
         self.armed = True
         gcmd.respond_info("CYL_ARM: armed; first use CYL_TEST_POINT")
@@ -263,6 +283,7 @@ class CylProbeScan:
             row = self._measure(gcmd,(p[0],p[1],expected,p[idx]),False)
         except Exception as e:
             self._fail(gcmd,e)
+        self.test_passed = True
         gcmd.respond_info("CYL_TEST_POINT: %.6f,%.6f,%.6f,%.6f"%row)
 
     def run(self,gcmd):
@@ -271,6 +292,8 @@ class CylProbeScan:
             raise gcmd.error("Multiple points require CONFIRM=1")
         try:
             self._require_armed()
+            if not self.test_passed:
+                raise ValueError('Run successful CYL_TEST_POINT after ARM first')
             for _ in range(min(count,len(self.points)-self.index)):
                 row = self._measure(gcmd,self.points[self.index],True)
                 self.rows.append(row)
@@ -284,8 +307,8 @@ class CylProbeScan:
             gcmd.respond_info("CYL_SCAN complete; disarmed; dump CSV")
 
     def status(self,gcmd):
-        gcmd.respond_info("CYL_SCAN armed=%s points=%d/%d fault=%s" %
-                          (self.armed,self.index,len(self.points),self.fault))
+        gcmd.respond_info("CYL_SCAN armed=%s test_passed=%s points=%d/%d fault=%s" %
+                          (self.armed,self.test_passed,self.index,len(self.points),self.fault))
 
     def dump(self,gcmd):
         gcmd.respond_info("x,y,z,a\n"+"\n".join(
