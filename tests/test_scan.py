@@ -98,6 +98,9 @@ def measurement_fixture(monkeypatch,fail=False):
     s,h,st=scan_fixture()
     s.armed=True
     s.point_only=False
+    s.cold_probe=True
+    s.cold_probe_active=False
+    s._cold_check=lambda:None
     s.legacy_rotary=False
     s.test_passed=True
     s.rows=[]
@@ -203,3 +206,88 @@ def test_point_only_never_scans(monkeypatch):
     with pytest.raises(RuntimeError,match="Point-only"):
         s.run(FakeCommand(COUNT=1))
     assert not th.moves
+
+
+def setup_fixture():
+    s=object.__new__(CylProbeScan)
+    s.rotary_name="rotary"
+    s.settings={name:default for name,attr,default,lo,hi in s.SETTINGS}
+    s.settings.update(dict(s.BOOLS))
+    s._apply_settings(s.settings)
+    s.rows=[]
+    s.index=0
+    s.armed=False
+    s.test_passed=False
+    return s
+
+
+class SetupCommand(FakeCommand):
+    def get_command_parameters(self): return self.params
+    def get_int(self,k,default=0,**kw):
+        v=int(self.params.get(k,default))
+        if v<kw.get("minval",v) or v>kw.get("maxval",v):
+            raise RuntimeError("invalid int")
+        return v
+
+
+def test_unset_and_runtime_update():
+    s=setup_fixture()
+    with pytest.raises(ValueError,match="Missing setting"):
+        s._validate_settings(s.settings,complete=True)
+    s.configure(SetupCommand(POINT_ONLY=0,FIXTURE_INSTALLED=1,CONFIRM=1,
+        TRANSITION_X=115,SHAFT_Y=150,SHAFT_Z=75,X_MIN=90,X_MAX=320,
+        Y_MIN=110,Y_MAX=190,CLEARANCE_Z=145,SAFE_MIN_Z=100,MAX_PROBE_TRAVEL=45))
+    s._validate_settings(s.settings,complete=True)
+    assert len(s.points)==224 and s.cold_probe
+    old=dict(s.settings)
+    with pytest.raises(RuntimeError,match="must be less"):
+        s.configure(SetupCommand(X_MIN=400))
+    assert s.settings==old
+    s.armed=True
+    with pytest.raises(RuntimeError,match="Disarm"):
+        s.configure(SetupCommand(SHAFT_Y=151))
+
+
+def test_fixture_confirmation_and_data_reset():
+    s=setup_fixture()
+    with pytest.raises(RuntimeError,match="CONFIRM"):
+        s.configure(SetupCommand(FIXTURE_INSTALLED=1))
+    s.rows=[(1,2,3,0)]
+    with pytest.raises(RuntimeError,match="RESET"):
+        s.configure(SetupCommand(CONTACT_WINDOW=1))
+    s.configure(SetupCommand(CONTACT_WINDOW=1,RESET=1))
+    assert not s.rows and s.window==1
+
+
+def test_cold_gate():
+    s=setup_fixture()
+    temps={"extruder":{"temperature":25,"target":0},
+           "heater_bed":{"temperature":25,"target":0}}
+    heaters=SimpleNamespace(lookup_heater=lambda n:SimpleNamespace(get_status=lambda t:temps[n]))
+    s.printer=SimpleNamespace(lookup_object=lambda n:heaters,
+        get_reactor=lambda:SimpleNamespace(monotonic=lambda:0))
+    s._cold_check()
+    temps["extruder"]["target"]=150
+    with pytest.raises(ValueError,match="extruder"):
+        s._cold_check()
+    temps["extruder"]["target"]=0
+    temps["heater_bed"]["temperature"]=60
+    with pytest.raises(ValueError,match="heater_bed"):
+        s._cold_check()
+
+
+def test_fixture_guard():
+    s=setup_fixture()
+    calls=[]
+    handlers={"G28":lambda cmd:calls.append("home"),
+              "QUAD_GANTRY_LEVEL":lambda cmd:calls.append("level")}
+    def register(name,fn):
+        if fn is None: return handlers.pop(name,None)
+        handlers[name]=fn
+    s.gcode=SimpleNamespace(register_command=register)
+    s._install_guards()
+    handlers["G28"](FakeCommand())
+    s.fixture_installed=True
+    with pytest.raises(RuntimeError,match="blocked"):
+        handlers["QUAD_GANTRY_LEVEL"](FakeCommand())
+    assert calls==["home"]
