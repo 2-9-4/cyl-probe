@@ -97,6 +97,8 @@ def measurement_fixture(monkeypatch,fail=False):
     import klipper_extras.cyl_probe_scan as mod
     s,h,st=scan_fixture()
     s.armed=True
+    s.point_only=False
+    s.legacy_rotary=False
     s.test_passed=True
     s.rows=[]
     s.index=0
@@ -157,3 +159,47 @@ def test_manual_point_no_xy_a(monkeypatch):
     assert s.test_passed
     assert th.moves==[((None,None,140),3)]
     assert th.p==[110,145,140,12,0]
+
+
+def test_legacy_bound_restore():
+    from klipper_extras.cyl_probe_scan import LegacyBound
+    raw=SimpleNamespace(z_position=-8.)
+    h=LegacyBound(raw)
+    session=FakeSession(h,True)
+    probe=SimpleNamespace(start_probe_session=lambda cmd:session)
+    with pytest.raises(RuntimeError,match="no trigger"):
+        bounded_probe(probe,h,None,15.)
+    assert session.seen==15.
+    assert raw.z_position==-8.
+
+
+def test_legacy_contact_and_rotation(monkeypatch):
+    from klipper_extras.cyl_probe_scan import LegacyBound
+    import klipper_extras.cyl_probe_scan as mod
+    s,th=measurement_fixture(monkeypatch)
+    s.legacy_rotary=True
+    s.a_accel=30
+    h=LegacyBound(SimpleNamespace(z_position=-8.))
+    s._preflight=lambda:(th,object(),h,4,-.55,th.get_position(),
+                        dict(axis_minimum=(0,0,-8),axis_maximum=(350,350,330)))
+    rotations=[]
+    def rotate(a,speed,accel,sync):
+        assert th.p[2]==140
+        rotations.append((a,speed,accel,sync))
+        th.p[4]=a
+    s.rotary=SimpleNamespace(do_move=rotate)
+    def contact(probe,helper,cmd,lower):
+        assert lower==pytest.approx(127.45)
+        return [th.p[0],th.p[1],129.45]
+    monkeypatch.setattr(mod,"bounded_probe",contact)
+    s.run(FakeCommand(COUNT=1))
+    assert rotations==[(90,15,30,True)]
+    assert s.rows[0]==pytest.approx((115,150,130,90))
+
+
+def test_point_only_never_scans(monkeypatch):
+    s,th=measurement_fixture(monkeypatch)
+    s.point_only=True
+    with pytest.raises(RuntimeError,match="Point-only"):
+        s.run(FakeCommand(COUNT=1))
+    assert not th.moves
