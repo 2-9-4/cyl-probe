@@ -40,3 +40,9 @@ See [commissioning](docs/COMMISSIONING.md) for installing the optional read-only
 6. Toolpath generation and thin-shell printing.
 
 The intent, coordinate definitions, non-goals, safety gates and continuation instructions live in the repository, not in a chat transcript.
+
+## Verified baseline
+
+GitHub Actions [run 49222168219](https://github.com/2-9-4/cyl-probe/actions/runs/49222168219) passed on Python 3.10 and 3.12 (commit df2ab5806b475d5d8497df89e0321799137c42ff): pytest plus simulate/fit/plan CLI smoke tests. This is synthetic/offline validation only; no printer hardware has been tested.
+
+Ordered continuation: [#1 native A/Tap qualification](https://github.com/2-9-4/cyl-probe/issues/1) → [#2 bounded probing](https://github.com/2-9-4/cyl-probe/issues/2) → [#3 physical calibration and mesh](https://github.com/2-9-4/cyl-probe/issues/3) → [#4 transforms and motion planner](https://github.com/2-9-4/cyl-probe/issues/4) → [#5 toolpath and shell printing](https://github.com/2-9-4/cyl-probe/issues/5).
