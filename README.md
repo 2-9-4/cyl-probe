@@ -1,5 +1,42 @@
 # cyl-probe
 
-Klipper calibration and motion support for a removable rotary conical build surface on a Voron CoreXY printer. Development project; not yet qualified for hardware operation.
+Experimental rotary mandrel calibration and printing support for a removable Voron/CoreXY addon running Klipper. The goal is to print thin shells directly onto a tapered mandrel so they can slide off intact. Preserve normal XYZ/E printing; use upstream synchronized extra-axis support rather than rewrite MCU firmware.
 
-See the design and handoff documentation added in subsequent commits.
+## Current status
+
+Phase 1: offline calibration, synthetic fixture, scan planning and **read-only** Klipper probe capture. No automatic probing, motion transform, extrusion or hardware qualification yet. Do not run generated scan coordinates blindly. Read [design](docs/DESIGN.md), [handoff](AGENTS.md), and [commissioning](docs/COMMISSIONING.md).
+
+## Geometry
+
+Nominal horizontal axis, large end at axial s=0, radius 60 mm, cylindrical reference collar s=0..15 mm, then 5 degree half-angle taper to s=230 mm (radius 41.190 mm). Nominal values are initialization/validation hints, not fixed calibration outputs. Axis can yaw/pitch; mandrel can be eccentric or tilted relative to the rotary shaft.
+
+## Offline usage (Python 3.10+)
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[test]'
+pytest -q
+python -m cyl_probe simulate --output samples.csv --seed 7
+python -m cyl_probe fit samples.csv --seed-center 115 150 75 --output profile.json
+python -m cyl_probe plan --seed-center 115 150 75 --output plan.csv
+```
+
+Seed center is an approximate XYZ **shaft center at the collar/taper transition**, not the crown or large-end face. Sample CSV columns: x,y,z,a (mm, mm, mm, physical A degrees). XYZ are nozzle contact coordinates in a stable machine frame, corrected for known probe offsets. The planner generates nominal coordinates only; verify machine envelope, support geometry and actual orientation. The simulator uses a skewed shaft and eccentric/tilted mandrel with small measurement noise.
+
+The fit prints a residual/conditioning report and refuses to export an unobservable or poor fit. The profile is an offline diagnostic, not a motion authorization.
+
+## Klipper capture
+
+See [commissioning](docs/COMMISSIONING.md) for installing the optional read-only extra and recording the result of native PROBE commands. The offline package requires NumPy/SciPy; the capture extra does not. No dependencies are installed into Klipper's Python environment by default.
+
+## Repository roadmap
+
+1. Offline geometric recovery and synthetic tests.
+2. Qualify native A registration, index homing, Tap capture and bounded probing on the actual Klipper revision.
+3. Implement collision-checked automated scan and independent validation.
+4. Periodic runout map, profile management and virtual S/A/H transforms.
+5. Stock planner feasibility tests; then conditional surface-space planner changes if needed.
+6. Toolpath generation and thin-shell printing.
+
+The intent, coordinate definitions, non-goals, safety gates and continuation instructions live in the repository, not in a chat transcript.

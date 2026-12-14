@@ -1,0 +1,58 @@
+import numpy as np
+import pytest
+from cyl_probe.calibration import fit
+from cyl_probe.fixtures import synthetic, plan
+from cyl_probe.geometry import surface_length, NOMINAL_TAPER
+
+
+@pytest.mark.parametrize("concentric",[True,False])
+def test_recover(concentric):
+    truth,points = synthetic(concentric=concentric)
+    model,report = fit(points,[115,150,75])
+    assert report["status"] == "diagnostic_only", report
+    assert report["rms_mm"] < .02
+    assert abs(model.p[9]-truth.p[9]) < .06
+    assert abs(model.p[10]-truth.p[10]) < .001
+    assert np.linalg.norm(model.shaft_origin-truth.shaft_origin) < .1
+    assert np.linalg.norm(model.frame[:,0]-truth.frame[:,0]) < .002
+    assert np.linalg.norm(model.center-truth.center) < .4
+    assert np.linalg.norm(model.direction-truth.direction) < .002
+
+
+def test_noise_free():
+    truth,points = synthetic(noise=0)
+    model,report = fit(points,[115,150,75])
+    assert report["status"] == "diagnostic_only", report
+    np.testing.assert_allclose(model.p,truth.p,atol=1e-5)
+
+
+def test_reject_single_angle():
+    _,points = synthetic()
+    with pytest.raises(ValueError,match="A angles"):
+        fit(points[points[:,3]==0],[115,150,75])
+
+
+def test_reject_no_collar():
+    _,points = synthetic()
+    _,report = fit(points[points[:,0]>140],[115,150,75])
+    assert report["status"] == "rejected"
+
+
+def test_reject_outlier():
+    _,points = synthetic()
+    points[0,2] += 5
+    _,report = fit(points,[115,150,75])
+    assert report["status"] == "rejected"
+
+
+def test_plan():
+    p = list(plan([115,150,75]))
+    assert len(p)==224
+    assert all(np.isfinite(row).all() for row in p)
+
+
+def test_surface_metric():
+    assert surface_length(0,0,0,360,60) == pytest.approx(120*np.pi)
+    assert surface_length(230,230,0,360,60) == pytest.approx(2*np.pi*(60-215*NOMINAL_TAPER))
+    assert surface_length(0,230,0,0,60) == pytest.approx(15+215/np.cos(np.deg2rad(5)))
+    assert surface_length(0,230,0,720,60) == pytest.approx(surface_length(230,0,720,0,60))
