@@ -87,35 +87,40 @@ def bounded_probe(probe, helper, gcmd, lower):
 
 
 class CylProbeScan:
+    SETTINGS = (
+        ("transition_x","transition_x",None,None,None),
+        ("shaft_y","shaft_y",None,None,None),
+        ("shaft_z","shaft_z",None,None,None),
+        ("x_min","xmin",None,None,None),("x_max","xmax",None,None,None),
+        ("y_min","ymin",None,None,None),("y_max","ymax",None,None,None),
+        ("clearance_z","clearance",None,None,None),
+        ("safe_min_z","floor",None,None,None),
+        ("contact_window","window",2.,.01,5.),
+        ("max_probe_travel","max_travel",None,.01,None),
+        ("xy_speed","xy_speed",15.,.01,50.),
+        ("z_speed","z_speed",3.,.01,10.),
+        ("a_speed","a_speed",15.,.01,60.),
+        ("a_accel","a_accel",30.,.01,180.),
+        ("probe_speed","probe_speed",2.,.01,5.),
+        ("cold_max_temp","cold_max_temp",40.,20.,45.),
+    )
+    BOOLS = (("point_only",True),("fixture_installed",False),("cold_probe",True))
+    BLOCKED = ("G28","QUAD_GANTRY_LEVEL","BED_MESH_CALIBRATE",
+               "BED_MESH_PROFILE","PRINT_START","PRINT_END")
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object("gcode")
-        self.point_only = config.getboolean("point_only", False)
-        self.center = ((0.,0.,0.) if self.point_only else
-                       tuple(config.getfloat(k) for k in
-                             ("transition_x","shaft_y","shaft_z")))
-        self.xmin,self.xmax,self.ymin,self.ymax = (
-            config.getfloat(k) for k in ("x_min","x_max","y_min","y_max"))
-        self.clearance = config.getfloat("clearance_z")
-        self.floor = config.getfloat("safe_min_z")
-        self.window = config.getfloat("contact_window", above=0., maxval=5.)
-        self.max_travel = config.getfloat("max_probe_travel", above=0.)
-        self.xy_speed = config.getfloat("xy_speed", 15., above=0., maxval=50.)
-        self.z_speed = config.getfloat("z_speed", 3., above=0., maxval=10.)
-        self.a_speed = config.getfloat("a_speed", 15., above=0., maxval=60.)
-        self.probe_speed = config.getfloat("probe_speed", 2., above=0., maxval=5.)
         self.rotary_name = config.get("rotary_stepper", "rotary")
-        vals = (*self.center,self.xmin,self.xmax,self.ymin,self.ymax,
-                self.clearance,self.floor,self.window,self.max_travel,
-                self.xy_speed,self.z_speed,self.a_speed,self.probe_speed)
-        if not all(math.isfinite(v) for v in vals) or not (
-            self.xmin < self.xmax and self.ymin < self.ymax
-            and self.floor < self.clearance):
-            raise config.error("Invalid cyl_probe_scan envelope")
-        self.points = [] if self.point_only else list(nominal_plan(self.center))
-        self.a_accel = config.getfloat("a_accel", 30., above=0., maxval=180.)
-        if not math.isfinite(self.a_accel):
-            raise config.error("Invalid rotary acceleration")
+        self.settings = {name:config.getfloat(name,default)
+                         for name,attr,default,lo,hi in self.SETTINGS}
+        self.settings.update({name:config.getboolean(name,default)
+                              for name,default in self.BOOLS})
+        self.cold_probe_active = False
+        try:
+            self._apply_settings(self.settings)
+        except ValueError as e:
+            raise config.error(str(e))
+        self.printer.register_event_handler("klippy:ready",self._install_guards)
         self.rotary = None
         self.legacy_rotary = False
         self.rows = []
@@ -129,10 +134,116 @@ class CylProbeScan:
             self.printer.register_event_handler(event,self.invalidate)
         for name,func in (
             ("CYL_CHECK",self.check),("CYL_ARM",self.arm),
+            ("CYL_CONFIG",self.configure),("CYL_CONFIG_SHOW",self.show_config),
             ("CYL_DISARM",self.disarm),("CYL_TEST_POINT",self.test_point),
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
             ("CYL_SCAN_DUMP",self.dump)):
             self.gcode.register_command(name,func)
+
+    def _validate_settings(self, values, complete=False):
+        for name,attr,default,lo,hi in self.SETTINGS:
+            v=values[name]
+            if v is None:
+                if complete and (not values["point_only"] or name not in
+                                 ("transition_x","shaft_y","shaft_z")):
+                    raise ValueError("Missing setting: "+name)
+                continue
+            if not math.isfinite(v) or (lo is not None and v<lo) or (hi is not None and v>hi):
+                raise ValueError("Invalid setting: "+name)
+        for a,b in (("x_min","x_max"),("y_min","y_max"),("safe_min_z","clearance_z")):
+            if values[a] is not None and values[b] is not None and values[a]>=values[b]:
+                raise ValueError(a+" must be less than "+b)
+        if complete:
+            if values["point_only"] == values["fixture_installed"]:
+                raise ValueError("Point-only requires fixture removed; rotary requires FIXTURE_INSTALLED=1")
+            if values["fixture_installed"] and not values["cold_probe"]:
+                raise ValueError("Cold probing required for current PLA fixture")
+
+    def _apply_settings(self, values):
+        self._validate_settings(values)
+        self.settings=dict(values)
+        for name,attr,default,lo,hi in self.SETTINGS:
+            setattr(self,attr,values[name])
+        for name,default in self.BOOLS:
+            setattr(self,name,values[name])
+        center=(self.transition_x,self.shaft_y,self.shaft_z)
+        self.center=center
+        self.points=[] if self.point_only or None in center else list(nominal_plan(center))
+
+    def configure(self,gcmd):
+        if self.armed:
+            raise gcmd.error("Disarm before changing settings")
+        raw=gcmd.get_command_parameters()
+        if not raw:
+            return self.show_config(gcmd)
+        keys={name.upper() for name,attr,default,lo,hi in self.SETTINGS}
+        keys.update(name.upper() for name,default in self.BOOLS)
+        unknown=set(raw)-keys-{"RESET","CONFIRM"}
+        if unknown:
+            raise gcmd.error("Unknown settings: "+", ".join(sorted(unknown)))
+        if self.rows and not gcmd.get_int("RESET",0,minval=0,maxval=1):
+            raise gcmd.error("Dump existing samples; RESET=1 required to change settings")
+        values=dict(self.settings)
+        for name,attr,default,lo,hi in self.SETTINGS:
+            if name.upper() in raw:
+                values[name]=gcmd.get_float(name.upper())
+        for name,default in self.BOOLS:
+            if name.upper() in raw:
+                values[name]=bool(gcmd.get_int(name.upper(),minval=0,maxval=1))
+        if values["fixture_installed"] != self.fixture_installed:
+            if gcmd.get_int("CONFIRM",0,minval=0,maxval=1)!=1:
+                raise gcmd.error("CONFIRM=1 required to change physical fixture declaration")
+            if values["fixture_installed"]:
+                values["cold_probe"]=True
+        try:
+            self._apply_settings(values)
+        except ValueError as e:
+            raise gcmd.error(str(e))
+        self.rows=[]
+        self.index=0
+        self.test_passed=False
+        self.fault=None
+        self.show_config(gcmd)
+
+    def show_config(self,gcmd):
+        lines=["[cyl_probe_scan]", "rotary_stepper: "+self.rotary_name]
+        for name,val in self.settings.items():
+            if val is None:
+                lines.append("# "+name+": UNSET")
+            else:
+                lines.append("%s: %s"%(name,int(val) if isinstance(val,bool) else val))
+        gcmd.respond_info("Runtime settings only; copy to cfg to persist:\n"+"\n".join(lines))
+
+    def get_status(self,eventtime):
+        return dict(self.settings,armed=self.armed,
+                    cold_probe_active=self.cold_probe_active,
+                    points=len(self.points),index=self.index)
+
+    def _install_guards(self):
+        # Wrap only existing commands after all config objects are initialized.
+        # Never replace emergency stop or cancel commands.
+        for name in self.BLOCKED:
+            old=self.gcode.register_command(name,None)
+            if old is not None:
+                def guard(gcmd,old=old,name=name):
+                    if self.fixture_installed:
+                        # Clearing mesh is intentionally not blocked.
+                        raise gcmd.error(name+" blocked: rotary fixture installed; use reviewed rotary procedure")
+                    return old(gcmd)
+                self.gcode.register_command(name,guard)
+
+    def _cold_check(self):
+        if not self.cold_probe:
+            return
+        heaters=self.printer.lookup_object("heaters")
+        now=self.printer.get_reactor().monotonic()
+        for name in ("extruder","heater_bed"):
+            st=heaters.lookup_heater(name).get_status(now)
+            temp,target=st["temperature"],st["target"]
+            if (not math.isfinite(temp) or not math.isfinite(target)
+                or target!=0 or temp>self.cold_max_temp or temp<=0):
+                raise ValueError("%s must be off and cooled to <= %.1f C (actual %.1f, target %.1f)"%
+                                 (name,self.cold_max_temp,temp,target))
 
     def invalidate(self,*args):
         self.armed = False
@@ -223,6 +334,8 @@ class CylProbeScan:
         return lo
 
     def _preflight(self):
+        self._validate_settings(self.settings,complete=True)
+        self._cold_check()
         th,probe,helper,idx,offset = self._objects()
         p,st = self._state(th,idx)
         for point in self.points:
@@ -309,7 +422,13 @@ class CylProbeScan:
         if max(abs(p[0]-x),abs(p[1]-y),abs(p[idx]-a)) > .002:
             raise ValueError("Unexpected XY/A before probe")
         self._bounds(point,offset,helper,st,p[2])
-        result = bounded_probe(probe,helper,cmd,lo)
+        self._cold_check()
+        self.cold_probe_active = self.cold_probe
+        try:
+            result = bounded_probe(probe,helper,cmd,lo)
+        finally:
+            self.cold_probe_active = False
+        self._cold_check()
         self._require_armed()
         # Older native sessions report trigger coordinates, not bed contact.
         xyz = ((result[0],result[1],result[2]-offset) if isinstance(helper,LegacyBound)
