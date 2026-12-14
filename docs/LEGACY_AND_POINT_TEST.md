@@ -26,3 +26,5 @@ Once hardware is installed, measure actual axis location and swept envelope. Est
 ## Printing
 
 Legacy independent A motion is sufficient for calibration, not coordinated printing. For the latter, plan either an upgrade to a verified newer upstream Klipper with extra axes or a carefully scoped host backport. Neither is required for the first calibration test. Even modern synchronized A needs surface-aware planner work, especially extrusion limits and lookahead. Keep original configuration and firmware backup before upgrading.
+
+Updated setup: see [RUNTIME_SETUP.md](RUNTIME_SETUP.md). Geometry can now be configured without restart. Use fixture declaration and cold probing checks for PLA; existing flat-bed homing must be completed before mounting unless a separate verified homing procedure is implemented.

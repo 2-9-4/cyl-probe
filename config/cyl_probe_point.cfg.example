@@ -12,3 +12,7 @@ contact_window: 0.3
 max_probe_travel: <verified maximum descent>
 z_speed: 3
 probe_speed: 2
+
+fixture_installed: False
+cold_probe: True
+cold_max_temp: 40

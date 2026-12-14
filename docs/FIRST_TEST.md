@@ -32,3 +32,5 @@ CYL_CHECK validates API and all 224 nominal points against configured numerical 
 ## Limitations
 
 Scanner uses nominal sampling at four angles, fixed x stations relative to transition seed, assumes small skew and known approximate collar location. If the seed is off, collar samples may be lost and fit rejected. Does not search blindly for edges. No angular encoder feedback, no automatic home, no automatic fit on Pi, no saved profiles or print transform. Explicit operator assertion required for initial index and clearance. No automatic recovery movement, no claim of hardware safety. Tests exercise scoped restoration, dry plan, numeric bounds, mandatory point test, ordered fake motion and no recovery motion on error; full integration with real Klipper hardware remains unverified.
+
+Updated setup: use [RUNTIME_SETUP.md](RUNTIME_SETUP.md) for adjustable live coordinates, mandatory PLA cold-probe checks and fixture declaration. Earlier installation and homing examples must be read in that context. Do not run conventional G28 with the fixture installed.

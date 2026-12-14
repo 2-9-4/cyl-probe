@@ -1,28 +1,24 @@
-# TEMPLATE ONLY: replace every placeholder, do not include unchanged.
-# Coordinates are raw Klipper machine frame, not G92/work offsets.
-# Review the ENTIRE rotary swept envelope, including fixtures.
+# Minimal safe initial config; geometry and bounds are intentionally unset.
+# See docs/RUNTIME_SETUP.md for CYL_CONFIG commands and how to persist.
 [cyl_probe_scan]
+point_only: True
+fixture_installed: False
+cold_probe: True
+cold_max_temp: 40
 rotary_stepper: rotary
-transition_x: <measured approximate X at collar transition>
-shaft_y: <approximate shaft Y>
-shaft_z: <approximate shaft Z>
-x_min: <reviewed safe minimum X>
-x_max: <reviewed safe maximum X>
-y_min: <reviewed safe minimum Y>
-y_max: <reviewed safe maximum Y>
-clearance_z: <safe nozzle Z above entire swept envelope>
-safe_min_z: <lowest permitted probe endpoint anywhere in scan>
+# transition_x:
+# shaft_y:
+# shaft_z:
+# x_min:
+# x_max:
+# y_min:
+# y_max:
+# clearance_z:
+# safe_min_z:
+# max_probe_travel:
 contact_window: 2
-max_probe_travel: <verified maximum descent from clearance>
 xy_speed: 15
 z_speed: 3
 a_speed: 15
+a_accel: 30
 probe_speed: 2
-
-# Existing [probe] must be standard upstream PrinterProbe, nozzle offsets XY=0.
-# Existing [manual_stepper rotary] must be configured and physically indexed
-# by operator, then registered as A with conservative axis limits.
-
-# Legacy manual_stepper uses a separate synchronized-with-queue move, not G1 A.
-# a_accel: 30
-# For commissioning without the addon use cyl_probe_point.cfg.example instead.
