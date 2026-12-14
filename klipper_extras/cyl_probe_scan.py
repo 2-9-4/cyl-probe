@@ -106,7 +106,8 @@ class CylProbeScan:
     )
     BOOLS = (("point_only",True),("fixture_installed",False),("cold_probe",True))
     BLOCKED = ("G28","QUAD_GANTRY_LEVEL","BED_MESH_CALIBRATE",
-               "BED_MESH_PROFILE","PRINT_START","PRINT_END")
+               "BED_MESH_PROFILE","PRINT_START","PRINT_END",
+               "PROBE","PROBE_ACCURACY","PROBE_CALIBRATE")
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object("gcode")
@@ -336,6 +337,9 @@ class CylProbeScan:
     def _preflight(self):
         self._validate_settings(self.settings,complete=True)
         self._cold_check()
+        mesh=self.printer.lookup_object("bed_mesh",None)
+        if mesh is not None and mesh.get_mesh() is not None:
+            raise ValueError("Clear active flat-bed mesh with BED_MESH_CLEAR")
         th,probe,helper,idx,offset = self._objects()
         p,st = self._state(th,idx)
         for point in self.points:
