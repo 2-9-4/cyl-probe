@@ -4,7 +4,7 @@ Experimental rotary mandrel calibration and printing support for a removable Vor
 
 ## Current status
 
-Phase 1: offline calibration, synthetic fixture, scan planning and **read-only** Klipper probe capture. No automatic probing, motion transform, extrusion or hardware qualification yet. Do not run generated scan coordinates blindly. Read [design](docs/DESIGN.md), [handoff](AGENTS.md), and [commissioning](docs/COMMISSIONING.md).
+Phase 2: offline calibration, synthetic fixture, dry planning, read-only capture and experimental bounded native Tap scanning. No physical qualification, motion transform or extrusion yet. Follow [FIRST_TEST.md](docs/FIRST_TEST.md) before enabling scan motion. Read [design](docs/DESIGN.md), [handoff](AGENTS.md), and [commissioning](docs/COMMISSIONING.md).
 
 ## Geometry
 
@@ -28,7 +28,7 @@ The fit prints a residual/conditioning report and refuses to export an unobserva
 
 ## Klipper capture
 
-See [commissioning](docs/COMMISSIONING.md) for installing the optional read-only extra and recording the result of native PROBE commands. The offline package requires NumPy/SciPy; the capture extra does not. No dependencies are installed into Klipper's Python environment by default.
+See [first test](docs/FIRST_TEST.md) for the bounded scanner and [commissioning](docs/COMMISSIONING.md) for installing the optional read-only extra and recording the result of native PROBE commands. The offline package requires NumPy/SciPy; the capture extra does not. No dependencies are installed into Klipper's Python environment by default.
 
 ## Repository roadmap
 

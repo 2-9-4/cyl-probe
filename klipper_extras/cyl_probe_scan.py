@@ -117,7 +117,7 @@ class CylProbeScan:
     def _watch_motors(self, th):
         rotary = self.printer.lookup_object('manual_stepper '+self.rotary_name)
         enable = self.printer.lookup_object('stepper_enable')
-        for stepper in th.get_kinematics().get_steppers()+rotary.get_steppers():
+        for stepper in list(th.get_kinematics().get_steppers())+list(rotary.get_steppers()):
             name = stepper.get_name()
             tracker = enable.lookup_enable(name)
             if not tracker.is_motor_enabled():
@@ -188,7 +188,6 @@ class CylProbeScan:
             if ((rotary.pos_min is not None and a < rotary.pos_min)
                 or (rotary.pos_max is not None and a > rotary.pos_max)):
                 raise ValueError("Scan A outside configured rotary limits")
-        # Native sampling retract may not exceed clearance.
         return th,probe,helper,idx,offset,p,st
 
     def check(self,gcmd):
