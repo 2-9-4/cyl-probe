@@ -1,6 +1,6 @@
 # cyl-probe
 
-Experimental rotary mandrel calibration and printing support for a removable Voron/CoreXY addon running Klipper. The goal is to print thin shells directly onto a tapered mandrel so they can slide off intact. Preserve normal XYZ/E printing; use upstream synchronized extra-axis support rather than rewrite MCU firmware.
+Experimental rotary mandrel calibration and printing support for a removable Voron/CoreXY addon running Klipper. The goal is to print thin shells directly onto a tapered mandrel so they can slide off intact. Preserve normal XYZ/E printing; use upstream synchronized extra-axis support for printing rather than rewrite MCU firmware. Older Klipper versions can use independent manual stepper motion for calibration.
 
 ## Current status
 

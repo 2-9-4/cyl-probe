@@ -22,3 +22,7 @@ probe_speed: 2
 # Existing [probe] must be standard upstream PrinterProbe, nozzle offsets XY=0.
 # Existing [manual_stepper rotary] must be configured and physically indexed
 # by operator, then registered as A with conservative axis limits.
+
+# Legacy manual_stepper uses a separate synchronized-with-queue move, not G1 A.
+# a_accel: 30
+# For commissioning without the addon use cyl_probe_point.cfg.example instead.

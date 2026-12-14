@@ -11,3 +11,5 @@ Current implementation: numerical joint model, CSV CLI, dry scan plan, synthetic
 Next action: request installed Klipper revision, probe.py blob hash, relevant printer configs and measured envelope. Review compatibility and config before installing the scanner. Qualify native A/Tap, successful bounded point probe and safe no-trigger behavior, then single-step the scan. Do not skip physical gates or enable printing yet.
 
 Keep docs updated with decisions, assumptions, actual test results and remaining blockers. Prefer small commits, reproducible fixtures and explicit failure modes. Do not add machine-specific pins, absolute coordinates, or unreviewed motor settings.
+
+Compatibility update: legacy Klipper commit 0532a41c752df66f149cf55d779072f420ee1b6a is supported for bounded probing and sequential calibration rotation (not synchronized printing). Point-only mode allows safe commissioning without a rotary stepper. See docs/LEGACY_AND_POINT_TEST.md. Never publish private machine config or credentials.

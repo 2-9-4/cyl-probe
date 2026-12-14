@@ -1,0 +1,14 @@
+# Ordinary flat-bed commissioning ONLY; no rotary attachment installed.
+# Replace values with verified raw machine coordinates and safe travel.
+[cyl_probe_scan]
+point_only: True
+x_min: <safe flat-bed test X minimum>
+x_max: <safe flat-bed test X maximum>
+y_min: <safe flat-bed test Y minimum>
+y_max: <safe flat-bed test Y maximum>
+clearance_z: <verified Z clearance>
+safe_min_z: <verified safe no-trigger lower limit>
+contact_window: 0.3
+max_probe_travel: <verified maximum descent>
+z_speed: 3
+probe_speed: 2
