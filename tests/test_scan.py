@@ -69,3 +69,91 @@ def test_invalidate():
     s.invalidate()
     assert not s.armed
     assert s.fault
+
+
+class FakeToolhead:
+    def __init__(self,position):
+        self.p=list(position)
+        self.moves=[]
+    def get_position(self): return list(self.p)
+    def manual_move(self,coord,speed):
+        self.moves.append((tuple(coord),speed))
+        for i,v in enumerate(coord):
+            if v is not None: self.p[i]=v
+    def wait_moves(self): pass
+
+
+class FakeCommand:
+    def __init__(self,**params):
+        self.params=params
+        self.messages=[]
+    def get_float(self,k): return float(self.params[k])
+    def get_int(self,k,default=0,**kw): return int(self.params.get(k,default))
+    def respond_info(self,s): self.messages.append(s)
+    def error(self,s): return RuntimeError(s)
+
+
+def measurement_fixture(monkeypatch,fail=False):
+    import klipper_extras.cyl_probe_scan as mod
+    s,h,st=scan_fixture()
+    s.armed=True
+    s.test_passed=True
+    s.rows=[]
+    s.index=0
+    s.fault=None
+    s.points=[(115,150,130,90),(120,150,130,90)]
+    s.z_speed,s.xy_speed,s.a_speed,s.probe_speed=3,15,15,2
+    s.gcode=SimpleNamespace(create_gcode_command=lambda *args:object())
+    th=FakeToolhead([110,145,140,12,0])
+    s._preflight=lambda:(th,object(),h,4,1.,th.get_position(),st)
+    s._state=lambda th,idx,require_clear=True:(th.get_position(),st)
+    def probe(p,helper,cmd,lower):
+        assert lower==129
+        assert th.p[2]==140
+        assert th.p[3]==12  # E untouched
+        th.p[2]=131
+        if fail: raise RuntimeError("no trigger")
+        return SimpleNamespace(bed_x=th.p[0],bed_y=th.p[1],bed_z=130.)
+    monkeypatch.setattr(mod,"bounded_probe",probe)
+    return s,th
+
+
+def test_staged_move_order(monkeypatch):
+    s,th=measurement_fixture(monkeypatch)
+    s.run(FakeCommand(COUNT=1))
+    assert s.rows==[(115,150,130.,90)]
+    assert s.index==1
+    assert th.moves==[
+        ((None,None,140),3),
+        ((None,None,None,None,90),15),
+        ((115,150,None),15),
+        ((None,None,140),3)]
+    assert th.p==[115,150,140,12,90]
+
+
+def test_probe_failure_stops_batch(monkeypatch):
+    s,th=measurement_fixture(monkeypatch,True)
+    with pytest.raises(RuntimeError,match="no automatic recovery"):
+        s.run(FakeCommand(COUNT=2,CONFIRM=1))
+    assert not s.armed
+    assert s.index==0 and not s.rows
+    assert len(th.moves)==3  # no retract, no second point
+    assert th.p[2]==131
+
+
+def test_scan_requires_point_test(monkeypatch):
+    s,th=measurement_fixture(monkeypatch)
+    s.test_passed=False
+    with pytest.raises(RuntimeError,match="successful CYL_TEST_POINT"):
+        s.run(FakeCommand(COUNT=1))
+    assert not s.armed
+    assert not th.moves
+
+
+def test_manual_point_no_xy_a(monkeypatch):
+    s,th=measurement_fixture(monkeypatch)
+    s.test_passed=False
+    s.test_point(FakeCommand(EXPECTED_Z=130))
+    assert s.test_passed
+    assert th.moves==[((None,None,140),3)]
+    assert th.p==[110,145,140,12,0]
