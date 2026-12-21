@@ -1,0 +1,181 @@
+"""Independent strict parser/HTML preview of the *emitted* dry-run G-code.
+
+Reconstruct material positions from physical XYZA and the fitted model,
+rather than using the original artwork or compiler's planned surface paths.
+"""
+import hashlib
+import json
+import math
+import re
+from dataclasses import dataclass
+import numpy as np
+from .toolpath import Crown, MAX_MOVES
+
+HEADER = "; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE"
+NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
+MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
+                  + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)$")
+
+
+def fingerprint(model):
+    raw = json.dumps([model.x, model.p.tolist()], separators=(",",":"), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Record:
+    axes: tuple
+    extrusion: float
+    feed: float
+    layer: int
+    kind: str
+
+
+def parse_gcode(text, model):
+    lines = text.splitlines()
+    expected = [HEADER, f"; profile-sha256={fingerprint(model)}",
+                "; Every motion is commented out; no hardware commissioning or authorization.",
+                ";DRY G90", ";DRY M83"]
+    if lines[:len(expected)] != expected or lines[-1:] != ["; END DRY RUN"]:
+        raise ValueError("unsupported dry-run dialect or calibration mismatch")
+    records = []
+    for line in lines[len(expected):-1]:
+        m = MOVE.fullmatch(line)
+        if not m:
+            raise ValueError("unrecognized or executable G-code line")
+        *values, layer, kind = m.groups()
+        x,y,z,a,e,f = map(float,values)
+        l = int(layer)
+        if not all(map(math.isfinite,(x,y,z,a,e,f))) or f <= 0 or not 1 <= l <= 32:
+            raise ValueError("invalid numeric G-code record")
+        if (kind in ("start","travel") and e != 0) or (
+                kind in ("print","prime") and e <= 0) or (kind=="retract" and e >= 0):
+            raise ValueError("motion marker and extrusion disagree")
+        v = (x,y,z,a)
+        if not records:
+            if kind != "start" or l != 1:
+                raise ValueError("missing initial clearance position")
+        else:
+            prev = records[-1]
+            if kind == "start" or l < prev.layer or l > prev.layer+1:
+                raise ValueError("invalid position/layer sequence")
+            moving = v != prev.axes
+            if (kind in ("print","travel")) != moving:
+                raise ValueError("motion marker and position disagree")
+        records.append(Record(v,e,f,l,kind))
+        if len(records) > MAX_MOVES:
+            raise ValueError("preview move budget exceeded")
+    if not records or not any(r.kind=="print" for r in records):
+        raise ValueError("no deposition records")
+    return records
+
+
+def preview_data(text,model):
+    records = parse_gcode(text,model)
+    physical = np.asarray([r.axes for r in records])
+    material = Crown(model).material(physical)
+    # Preview positions rounded for compact HTML; stats calculated from
+    # parsed G-code rather than rounded display coordinates.
+    xyz = physical[:,:3]
+    filament = sum(r.extrusion for r in records if r.kind=="print")
+    print_distance = 0.
+    for i,r in enumerate(records):
+        if i and r.kind=="print":
+            # Chord estimate only, avoids implying exact planner timing.
+            print_distance += float(np.linalg.norm(material[i]-material[i-1]))
+    return dict(
+        material=np.round(material,4).tolist(), machine=np.round(physical,4).tolist(),
+        layers=[r.layer for r in records], kinds=[r.kind for r in records],
+        extrusion=[r.extrusion for r in records], feeds=[r.feed for r in records],
+        radius=[float(model.radius(-15)),float(model.radius(215))],
+        summary=dict(moves=len(records), layers=records[-1].layer,
+                     filament_mm=round(filament,3), chord_length_mm=round(print_distance,3),
+                     xyz_min=np.min(xyz,axis=0).tolist(),xyz_max=np.max(xyz,axis=0).tolist(),
+                     a_min=float(np.min(physical[:,3])),a_max=float(np.max(physical[:,3]))))
+
+
+def render_html(text,model):
+    data = json.dumps(preview_data(text,model),separators=(",",":"),allow_nan=False)
+    # Only numeric data and enumerated motion kinds are embedded.
+    return HTML.replace("__DATA__",data)
+
+
+HTML = r"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rotary G-code inspection</title>
+<style>
+body{font:15px system-ui,sans-serif;background:#f1f5f9;color:#182432;margin:0;padding:24px}
+main{max-width:1100px;margin:auto}h1{font-size:24px;margin:0 0 10px}
+.panel{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:16px;margin:12px 0}
+.controls{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+label{display:flex;gap:6px;align-items:center}input[type=range]{max-width:180px}
+canvas{width:100%;height:auto;display:block;background:#f8fafc;border-radius:6px}
+small{color:#475569}button,select{font:inherit;padding:6px} #stats{white-space:pre-wrap;font-variant-numeric:tabular-nums}
+</style>
+<main><h1>Rotary G-code inspection</h1>
+<p><strong>DIAGNOSTIC ONLY — NOT EXECUTABLE.</strong> Reconstructed from emitted physical XYZA/E records. No collision or planner qualification.</p>
+<div class="panel controls">
+<label>Frame <select id="frame"><option value="material">Material (derotated)</option><option value="machine">Machine XYZ</option></select></label>
+<label>Layer <select id="layer"><option value="0">All</option></select></label>
+<label><input type="checkbox" id="travel"> Show travels</label>
+<label>Orbit <input id="orbit" type="range" min="0" max="360" value="35"></label>
+<label>Elevation <input id="elev" type="range" min="-80" max="80" value="18"></label>
+</div><div class="panel"><canvas id="canvas" width="1100" height="630" aria-label="Reconstructed physical rotary G-code paths"></canvas>
+<div class="controls"><button id="play">Play</button><label>Move <input id="step" type="range" min="0" value="0"></label><span id="position"></span></div>
+<small>Colored lines: deposition by layer. Gray dashed: travel. Black marker: selected endpoint. Line thickness is illustrative, not a solid bead simulation.</small></div>
+<div class="panel" id="stats"></div></main>
+<script>
+const d=__DATA__;
+const el=id=>document.getElementById(id);
+const ctx=el('canvas').getContext('2d');
+const N=d.kinds.length;
+for(let i=1;i<=d.summary.layers;i++){const o=document.createElement('option');o.value=i;o.textContent=i;el('layer').append(o)}
+el('step').max=N-1;el('step').value=N-1;
+const colors=['#0e7490','#db2777','#65a30d','#c2410c','#7c3aed','#0369a1'];
+let timer=null;
+function draw(){
+ const points=d[el('frame').value], limit=Number(el('step').value), layer=Number(el('layer').value), show=el('travel').checked;
+ const a=Number(el('orbit').value)*Math.PI/180, b=Number(el('elev').value)*Math.PI/180;
+ const w=ctx.canvas.width,h=ctx.canvas.height;
+ // Use orthographic rotation about the axial direction with a small
+ // fixed view shear so circular geometry and radial layers remain visible.
+ const proj=([x,y,z])=>{
+   const u=y*Math.cos(a)-z*Math.sin(a), v=y*Math.sin(a)+z*Math.cos(a);
+   return [x*Math.cos(b)-u*Math.sin(b), v];
+ };
+ let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
+ for(let i=0;i<N;i++){
+   if(d.kinds[i]!=='print'&&!show)continue;
+   const [x,y]=proj(points[i]);xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+ }
+ const scale=Math.min((w-100)/Math.max(1,xmax-xmin),(h-80)/Math.max(1,ymax-ymin));
+ const map=p=>{const [x,y]=proj(p);return [w/2+(x-(xmin+xmax)/2)*scale,h/2-(y-(ymin+ymax)/2)*scale]};
+ ctx.clearRect(0,0,w,h);
+ // Batch strokes by layer/travel to avoid hundreds of thousands of draws.
+ for(let j=0;j<=d.summary.layers;j++){
+   if(j===0&&!show || j!==0&&layer&&j!==layer)continue;
+   ctx.strokeStyle=j===0?'#94a3b8':colors[(j-1)%colors.length];
+   ctx.lineWidth=j===0?1:2;ctx.setLineDash(j===0?[4,5]:[]);ctx.beginPath();
+   for(let i=1;i<=limit;i++){
+     const kind=d.kinds[i];
+     if(j===0 ? kind!=='travel'||(layer&&d.layers[i]!==layer) : kind!=='print'||d.layers[i]!==j)continue;
+     ctx.moveTo(...map(points[i-1]));ctx.lineTo(...map(points[i]));
+   }
+   ctx.stroke();
+ }
+ ctx.setLineDash([]);ctx.fillStyle='#182432';
+ if(show||d.kinds[limit]==='print'){ctx.beginPath();ctx.arc(...map(points[limit]),4,0,2*Math.PI);ctx.fill()}
+ const m=d.machine[limit];
+ el('position').textContent='Move '+(limit+1)+' / '+N+' · '+d.kinds[limit]+' · L'+d.layers[limit]+' · X '+m[0]+' Y '+m[1]+' Z '+m[2]+' A '+m[3]+' E '+d.extrusion[limit]+' F '+d.feeds[limit];
+}
+for(const id of ['frame','layer','travel','orbit','elev','step'])el(id).addEventListener('input',draw);
+el('play').onclick=()=>{
+ if(timer){clearInterval(timer);timer=null;el('play').textContent='Play';return}
+ if(Number(el('step').value)>=N-1)el('step').value=0;
+ el('play').textContent='Pause';
+ timer=setInterval(()=>{el('step').value=Math.min(N-1,Number(el('step').value)+Math.max(1,Math.floor(N/250)));draw();if(Number(el('step').value)>=N-1){clearInterval(timer);timer=null;el('play').textContent='Play'}},40)
+};
+const s=d.summary;
+el('stats').textContent='Layers: '+s.layers+' | Moves: '+s.moves+' | Deposition filament: '+s.filament_mm+' mm | Chord-estimated deposition length: '+s.chord_length_mm+' mm\nXYZ range: '+s.xyz_min.map(v=>v.toFixed(3)).join(', ')+' → '+s.xyz_max.map(v=>v.toFixed(3)).join(', ')+' mm\nA range: '+s.a_min.toFixed(3)+' → '+s.a_max.toFixed(3)+'° (unwrapped)';
+draw();
+</script></html>"""

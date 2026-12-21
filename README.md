@@ -50,3 +50,12 @@ Ordered continuation: [#1 native A/Tap qualification](https://github.com/2-9-4/c
 ## Runtime setup and PLA commissioning
 
 See [RUNTIME_SETUP.md](docs/RUNTIME_SETUP.md). Install with only `[cyl_probe_scan]`, then fill in geometry and safety limits from the console using `CYL_CONFIG`. No motion is allowed with incomplete settings. Cold probing defaults to on; declare a mounted fixture explicitly to lock out conventional homing, QGL, bed mesh and unrestricted probing. Persist reviewed settings manually in printer.cfg or an included cfg; runtime changes are deliberately not persisted automatically.
+
+## Offline multilayer rotary grid export
+
+See [ROTARY_TOOLPATH.md](docs/ROTARY_TOOLPATH.md). Compile LineStudio
+`.cylpath.json` grid centerlines with a fitted diagnostic profile and
+explicit limits, then inspect the reconstructed material/machine G-code
+paths in a standalone HTML viewer. Supports repeated radial layers,
+unwrapped winding and skew/eccentricity-aware crown mapping.
+**The generated G-code is fully commented out; printing is not enabled.**
