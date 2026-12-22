@@ -128,6 +128,7 @@ class FakeCommand:
         self.messages=[]
     def get_float(self,k,default=None): return float(self.params.get(k,default))
     def get_int(self,k,default=0,**kw): return int(self.params.get(k,default))
+    def get(self,k,default=None): return self.params.get(k,default)
     def respond_info(self,s): self.messages.append(s)
     def error(self,s): return RuntimeError(s)
 
@@ -188,6 +189,25 @@ def test_cyl_fit_reflects_negative_x_axis_and_angle(monkeypatch):
     assert '"shaft_origin_mm": [\n    220.0' in cmd.messages[0]
     assert '"axial_direction": -1' in cmd.messages[0]
     assert '"parameters"' not in cmd.messages[0]
+
+
+def test_cyl_fit_reads_saved_csv_without_buffered_rows(tmp_path,monkeypatch):
+    import cyl_probe.calibration as calibration
+    s=object.__new__(CylProbeScan)
+    s.rows=[]
+    s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
+    s.axial_direction=1
+    path=tmp_path/"scan.csv"
+    path.write_text("x,y,z,a\n"+"\n".join(["1,2,3,0"]*44)+"\n")
+    seen={}
+    def fake_fit(rows,seed,*thresholds):
+        seen["rows"]=rows
+        return None,{"status":"rejected"}
+    monkeypatch.setattr(calibration,"fit",fake_fit)
+    cmd=FakeCommand(FILE=str(path))
+    s.fit_scan(cmd)
+    assert len(seen["rows"])==44
+    assert str(path) in cmd.messages[0]
 
 
 def measurement_fixture(monkeypatch,fail=False):

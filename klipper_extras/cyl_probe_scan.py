@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import csv
 
 # Reviewed upstream git blob; do not relax without reviewing probe internals.
 PROBE_BLOB = "b295dac262679e260a0dfc4ad09e3d27bba055eb"
@@ -677,21 +678,33 @@ class CylProbeScan:
             ",".join("%.9f"%v for v in row) for row in self.rows))
 
     def fit_scan(self,gcmd):
-        """Run the offline geometric diagnostic over buffered scan rows."""
-        if len(self.rows)<44:
-            raise gcmd.error("CYL_FIT requires at least 44 buffered scan samples")
+        """Run the diagnostic over buffered rows or a saved CSV dump."""
         try:
             repo_root=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
             if repo_root not in sys.path:
                 sys.path.insert(0,repo_root)
             from cyl_probe.calibration import fit
             import numpy as np
+            csv_path=gcmd.get("FILE",None)
+            if csv_path is None:
+                rows=self.rows
+                source="buffered scan"
+            else:
+                with open(csv_path,newline="") as f:
+                    reader=csv.DictReader(f)
+                    if reader.fieldnames != ["x","y","z","a"]:
+                        raise ValueError("CSV header must be x,y,z,a")
+                    rows=[[float(row[k]) for k in ("x","y","z","a")]
+                          for row in reader]
+                source="CSV file %s"%csv_path
+            if len(rows)<44:
+                raise ValueError("CYL_FIT requires at least 44 samples")
             seed=np.array((gcmd.get_float("SEED_X",self.transition_x),
                            gcmd.get_float("SEED_Y",self.shaft_y),
                            gcmd.get_float("SEED_Z",self.shaft_z)),dtype=float)
             max_rms=gcmd.get_float("MAX_RMS",.10)
             max_error=gcmd.get_float("MAX_ERROR",.30)
-            points=np.asarray(self.rows,dtype=float)
+            points=np.asarray(rows,dtype=float)
             report_direction=self.axial_direction
             if self.axial_direction == -1:
                 # Fit's canonical frame points from collar toward the narrow
@@ -711,6 +724,7 @@ class CylProbeScan:
                 report.pop("parameters",None)
             else:
                 report["axial_direction"]=1
+            report["source"]=source
             gcmd.respond_info("CYL_FIT diagnostic only; no motion or file writes:\n"+
                               json.dumps(report,indent=2,allow_nan=False))
         except Exception as e:
