@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 from cyl_probe.calibration import fit
-from cyl_probe.fixtures import synthetic, plan
-from cyl_probe.geometry import surface_length, NOMINAL_TAPER
+from cyl_probe.fixtures import synthetic, plan, STATIONS, ANGLES
+from cyl_probe.geometry import surface_length, NOMINAL_TAPER, Model
 
 
 @pytest.mark.parametrize("concentric",[True,False])
@@ -36,6 +36,29 @@ def test_reject_no_collar():
     _,points = synthetic()
     _,report = fit(points[points[:,0]>140],[115,150,75])
     assert report["status"] == "rejected"
+
+
+def test_fit_narrow_machine_y_band_with_rotary_coverage():
+    seed=np.array([115.,150.,75.])
+    truth=Model(seed[0],np.array([seed[1],seed[2],0,0,0,0,0,0,0,
+                                  60.,NOMINAL_TAPER]))
+    points=[]
+    for a in ANGLES:
+        for t in STATIONS:
+            radius=60.-NOMINAL_TAPER*max(0.,t)
+            fmin=max(-.5,-13./radius)
+            fmax=min(.5,10./radius)
+            for i in range(7):
+                f=fmin+i*(fmax-fmin)/6.
+                phi=np.rad2deg(np.arcsin(f))-a
+                points.append([*truth.point(t,phi,a),a])
+    points=np.asarray(points)
+    assert np.ptp(points[:,1]) < 35
+    model,report=fit(points,seed)
+    assert report["status"]=="diagnostic_only",report
+    assert report["transverse_azimuth_coverage_deg"]>180
+    assert report["minimum_per_angle_span_deg"]>5
+    np.testing.assert_allclose(model.p,truth.p,atol=1e-5)
 
 
 def test_reject_outlier():

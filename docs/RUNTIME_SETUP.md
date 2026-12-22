@@ -24,6 +24,8 @@ The center is the shaft center at the collar-to-taper transition. All coordinate
 
 `CYL_DRY_RUN` is a report-only command. It needs complete rotary geometry values but does not require XYZ homing or A registration and does not move the printer. It prints the XYZ/A extrema, the predicted low/high raw probe endpoints, maximum descent from clearance, and how many points violate configured XY or machine XYZ limits. The seven transverse samples at each station are clipped to `y_min..y_max`; set these to the real accessible nozzle range, then rerun the dry run until the numbers match the physical envelope. It cannot verify actual contact, fixture collisions, or Tap behavior.
 
+The scan plan uses one absolute safe Y band and recomputes the fractional offsets at each axial station from that station's radius, so the sample locations adapt as the taper narrows. This is geometric adaptation only; it does not infer heat-block clearance. Operator-confirmed safe bounds are required, and a plausible Tap Z result cannot prove the heater block was clear. The offline fitter now checks transverse azimuth coverage after undoing A, instead of requiring 35 mm of raw machine-Y spread. Its report includes total material-frame azimuth coverage and minimum span per A angle, allowing a narrow safe Y band to be evaluated using multi-angle samples.
+
 Changes require CYL_DISARM; existing samples require explicit RESET=1 (dump first). Changing the physical declaration requires CONFIRM=1. The scanner does not detect the actual fixture, so do not set FIXTURE_INSTALLED=0 unless it has been removed. A mode change is software only, no motion.
 
 ## Cold probing

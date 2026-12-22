@@ -4,6 +4,32 @@ from scipy.optimize import least_squares
 from .geometry import Model, NOMINAL_TAPER
 
 
+def transverse_coverage(points, seed_center):
+    """Estimate material-frame azimuth coverage from the shaft seed.
+
+    Raw machine Y spread is a poor coverage test when the head can probe only
+    one narrow Y band. Inverse-rotate points by measured A, then measure the
+    circumferential span around the seeded shaft center.
+    """
+    dy=points[:,1]-seed_center[1]
+    dz=points[:,2]-seed_center[2]
+    a=np.deg2rad(points[:,3])
+    y_local=np.cos(a)*dy+np.sin(a)*dz
+    z_local=-np.sin(a)*dy+np.cos(a)*dz
+    angles=np.mod(np.rad2deg(np.arctan2(z_local,y_local)),360.)
+    ordered=np.sort(angles)
+    gaps=np.diff(np.r_[ordered,ordered[0]+360.])
+    coverage=360.-float(np.max(gaps))
+    per_a=[]
+    for a_deg in np.unique(np.round(points[:,3] % 360.,3)):
+        selected=angles[np.isclose(points[:,3] % 360.,a_deg,atol=.0005)]
+        if len(selected):
+            arc=np.sort(selected)
+            wrapped=np.diff(np.r_[arc,arc[0]+360.])
+            per_a.append(360.-float(np.max(wrapped)))
+    return coverage,min(per_a) if per_a else 0.
+
+
 def fit(points, seed_center, max_rms=0.10, max_error=0.30):
     points = np.asarray(points, dtype=float)
     seed = np.asarray(seed_center, dtype=float)
@@ -17,7 +43,8 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
     gaps = np.diff(np.r_[angles, angles[0]+360])
     if len(angles) < 4 or max(gaps) > 120:
         raise ValueError("need diverse A angles spanning a full revolution")
-    if np.ptp(points[:,0]) < 100 or np.ptp(points[:,1]) < 35:
+    azimuth_coverage,per_angle_span=transverse_coverage(points,seed)
+    if np.ptp(points[:,0]) < 100 or azimuth_coverage < 180 or per_angle_span < 5:
         raise ValueError("insufficient axial/transverse coverage")
     x,y,z = seed
     p0 = np.array([y,z,0,0,0,0,0,0,0,60,NOMINAL_TAPER])
@@ -49,6 +76,8 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
     report = dict(schema_version=1, status="rejected" if reasons else "diagnostic_only",
                   reasons=reasons, sample_count=len(points), rms_mm=rms,
                   max_abs_mm=maximum, rank=rank, condition=condition,
+                  transverse_azimuth_coverage_deg=azimuth_coverage,
+                  minimum_per_angle_span_deg=per_angle_span,
                   collar_samples=int(np.sum(t<0)), taper_samples=int(np.sum(t>=0)),
                   **model.describe())
     return model, report
