@@ -341,3 +341,42 @@ def test_fixture_g28_requires_explicit_safe_path():
     with pytest.raises(RuntimeError,match="blocked"):
         handlers["PROBE"](FakeCommand())
     assert calls==["home"]
+
+
+def test_dry_run_reports_extremes_without_moving():
+    s=setup_fixture()
+    s.configure(SetupCommand(POINT_ONLY=0,FIXTURE_INSTALLED=1,CONFIRM=1,
+        TRANSITION_X=220,SHAFT_Y=25,SHAFT_Z=107,X_MIN=0,X_MAX=240,
+        Y_MIN=0,Y_MAX=65,AXIAL_DIRECTION=-1,CLEARANCE_Z=175,SAFE_MIN_Z=140,
+        MAX_PROBE_TRAVEL=40))
+    th=SimpleNamespace(get_status=lambda t:dict(
+        axis_minimum=(0,0,-8,0),axis_maximum=(350,359,330,0)))
+    probe=SimpleNamespace(get_offsets=lambda:(0.,0.,0.))
+    s.printer=SimpleNamespace(lookup_object=lambda name: {
+        "probe":probe,"toolhead":th}[name],
+        get_reactor=lambda:SimpleNamespace(monotonic=lambda:0.))
+    cmd=FakeCommand()
+    s.dry_run(cmd)
+    report=cmd.messages[-1]
+    assert "NO MOTION; 224 points" in report
+    assert "X_MIN: X20.000" in report
+    assert "X_MAX: X230.000" in report
+    assert "LOW_TRIGGER_END" in report and "rawZ=141.808" in report
+    assert "Dry bounds: PASS" in report
+
+
+def test_dry_run_identifies_out_of_travel_points():
+    s=setup_fixture()
+    s.configure(SetupCommand(POINT_ONLY=0,FIXTURE_INSTALLED=1,CONFIRM=1,
+        TRANSITION_X=220,SHAFT_Y=25,SHAFT_Z=107,X_MIN=0,X_MAX=240,
+        Y_MIN=-15,Y_MAX=65,AXIAL_DIRECTION=-1,CLEARANCE_Z=175,SAFE_MIN_Z=140,
+        MAX_PROBE_TRAVEL=40))
+    th=SimpleNamespace(get_status=lambda t:dict(
+        axis_minimum=(0,0,-8,0),axis_maximum=(350,359,330,0)))
+    probe=SimpleNamespace(get_offsets=lambda:(0.,0.,0.))
+    s.printer=SimpleNamespace(lookup_object=lambda name: {
+        "probe":probe,"toolhead":th}[name],
+        get_reactor=lambda:SimpleNamespace(monotonic=lambda:0.))
+    cmd=FakeCommand()
+    s.dry_run(cmd)
+    assert "24 points outside machine XYZ limits" in cmd.messages[-1]

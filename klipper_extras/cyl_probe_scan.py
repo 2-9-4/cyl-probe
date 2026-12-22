@@ -29,7 +29,7 @@ FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
 
 
 def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
-                 taper_length=215., taper_angle=5.):
+                 taper_length=215., taper_angle=5., y_min=None,y_max=None):
     x,y,z = center
     if axial_direction not in (-1, 1):
         raise ValueError("axial_direction must be -1 or 1")
@@ -44,7 +44,13 @@ def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
     for a in ANGLES:
         for t in stations:
             r = radius - math.tan(math.radians(taper_angle))*max(0.,t)
-            for f in FRACTIONS:
+            f_min=(-.5 if y_min is None else max(-.5,(y_min-y)/r))
+            f_max=(.5 if y_max is None else min(.5,(y_max-y)/r))
+            if f_min >= f_max:
+                raise ValueError("Y bounds leave no transverse probe coverage")
+            fractions=(FRACTIONS if f_min<=-.5 and f_max>=.5 else
+                       tuple(f_min+i*(f_max-f_min)/6. for i in range(7)))
+            for f in fractions:
                 yield (x+axial_direction*t,y+r*f,z+r*math.sqrt(1-f*f),a)
 
 
@@ -154,6 +160,7 @@ class CylProbeScan:
             self.printer.register_event_handler(event,self.invalidate)
         for name,func in (
             ("CYL_CHECK",self.check),("CYL_ARM",self.arm),
+            ("CYL_DRY_RUN",self.dry_run),
             ("CYL_CONFIG",self.configure),("CYL_CONFIG_SHOW",self.show_config),
             ("CYL_DISARM",self.disarm),("CYL_TEST_POINT",self.test_point),
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
@@ -202,7 +209,8 @@ class CylProbeScan:
         self.center=center
         self.points=[] if self.point_only or None in center else list(
             nominal_plan(center,self.axial_direction,self.radius,
-                         self.collar_length,self.taper_length,self.taper_angle))
+                         self.collar_length,self.taper_length,self.taper_angle,
+                         self.ymin,self.ymax))
 
     def configure(self,gcmd):
         if self.armed:
@@ -401,6 +409,74 @@ class CylProbeScan:
                            "A index=%d A=%.4f Z=%.4f Z offset=%.4f. "
                           "Software checks only; operator must verify entire swept envelope."
                           %(len(self.points),idx,p[idx],p[2],offset))
+
+    def dry_run(self,gcmd):
+        """Report the planned extremes without requiring homing or moving."""
+        try:
+            self._validate_settings(self.settings,complete=True)
+            if not self.points:
+                raise ValueError("Rotary geometry is not configured")
+            probe=self.printer.lookup_object("probe")
+            offsets=probe.get_offsets()
+            if len(offsets)!=3 or not all(math.isfinite(v) for v in offsets):
+                raise ValueError("Invalid probe offsets")
+            zoff=offsets[2]
+            th=self.printer.lookup_object("toolhead")
+            st=th.get_status(self.printer.get_reactor().monotonic())
+            amin,amax=st["axis_minimum"],st["axis_maximum"]
+            def pick(key,which):
+                return min(self.points,key=key) if which=="min" else max(self.points,key=key)
+            extremes={
+                "X_MIN":pick(lambda p:p[0],"min"),
+                "X_MAX":pick(lambda p:p[0],"max"),
+                "Y_MIN":pick(lambda p:p[1],"min"),
+                "Y_MAX":pick(lambda p:p[1],"max"),
+                "CONTACT_Z_MIN":pick(lambda p:p[2],"min"),
+                "CONTACT_Z_MAX":pick(lambda p:p[2],"max"),
+            }
+            endpoints=[(p,p[2]+zoff-self.window,p[2]+zoff+self.window)
+                       for p in self.points]
+            low=min(endpoints,key=lambda row:row[1])
+            high=max(endpoints,key=lambda row:row[2])
+            lines=["CYL_DRY_RUN: NO MOTION; %d points; angles 0..270 deg"%len(self.points),
+                   "Configured clearance Z=%.3f; probe offset Z=%.3f; window=%.3f"%
+                   (self.clearance,zoff,self.window),
+                   "XY limits X[%.3f, %.3f] Y[%.3f, %.3f]; machine XYZ limits X[%.3f, %.3f] Y[%.3f, %.3f] Z[%.3f, %.3f]"%
+                   (self.xmin,self.xmax,self.ymin,self.ymax,
+                    amin[0],amax[0],amin[1],amax[1],amin[2],amax[2])]
+            for name,p in extremes.items():
+                lines.append("%s: X%.3f Y%.3f Z%.3f A%.1f"%
+                             ((name,*p)))
+            lines.append("LOW_TRIGGER_END: X%.3f Y%.3f expectedZ=%.3f A%.1f rawZ=%.3f; travel from clearance %.3f"%
+                         (low[0][0],low[0][1],low[0][2],low[0][3],low[1],
+                          self.clearance-low[1]))
+            lines.append("HIGH_TRIGGER_END: X%.3f Y%.3f expectedZ=%.3f A%.1f rawZ=%.3f"%
+                         (high[0][0],high[0][1],high[0][2],high[0][3],high[2]))
+            outside_config=0
+            outside_machine=0
+            for p in self.points:
+                if not (self.xmin<=p[0]<=self.xmax and self.ymin<=p[1]<=self.ymax):
+                    outside_config+=1
+                if not (amin[0]<=p[0]<=amax[0] and amin[1]<=p[1]<=amax[1]
+                        and amin[2]<=p[2]+zoff-self.window
+                        and self.clearance<=amax[2]):
+                    outside_machine+=1
+            issues=[]
+            if outside_config:
+                issues.append("%d points outside configured XY bounds"%outside_config)
+            if outside_machine:
+                issues.append("%d points outside machine XYZ limits"%outside_machine)
+            if low[1]<self.floor:
+                issues.append("lowest raw probe endpoint is below SAFE_MIN_Z")
+            if self.clearance-low[1]>self.max_travel:
+                issues.append("probe travel exceeds MAX_PROBE_TRAVEL")
+            if high[2]>=self.clearance:
+                issues.append("probe window reaches clearance Z")
+            lines.append("Dry bounds: "+("PASS" if not issues else "REVIEW: "+"; ".join(sorted(set(issues)))))
+            lines.append("This report checks configured coordinates only; inspect physical clearance and miss-safe endpoints before arming.")
+        except (ValueError,AttributeError,OSError,KeyError,TypeError) as e:
+            raise gcmd.error(str(e))
+        gcmd.respond_info("\n".join(lines))
 
     def arm(self,gcmd):
         self.armed = False
