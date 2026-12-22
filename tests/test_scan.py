@@ -56,6 +56,19 @@ def test_plan_supports_negative_x_axis():
         list(nominal_plan((235,25,107),0))
 
 
+def test_plan_accepts_other_cylinder_shapes():
+    points=list(nominal_plan((20,30,80),-1,radius=40,collar_length=20,
+                             taper_length=100,taper_angle=10))
+    assert len(points)==224
+    # First two stations sample the collar at 2/3 and 1/3 of its length.
+    assert points[0][0]==pytest.approx(20+40/3)
+    assert points[7][0]==pytest.approx(20+20/3)
+    assert points[17][0]==pytest.approx(20)
+    assert points[17][2]==pytest.approx(120.)
+    with pytest.raises(ValueError,match="cylinder shape"):
+        list(nominal_plan((0,0,0),radius=20,taper_length=200,taper_angle=10))
+
+
 def scan_fixture():
     s=object.__new__(CylProbeScan)
     s.xmin,s.xmax,s.ymin,s.ymax=0,350,0,350

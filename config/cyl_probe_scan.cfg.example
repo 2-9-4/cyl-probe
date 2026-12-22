@@ -9,6 +9,11 @@ cold_max_temp: 40
 rotary_stepper: rotary
 # axial_direction: 1 for narrow end toward +X; -1 for narrow end toward -X.
 axial_direction: 1
+# Nominal cylinder shape for the initial scan; replace for each mandrel.
+radius: 60
+collar_length: 15
+taper_length: 215
+taper_angle: 5
 # transition_x:
 # shaft_y:
 # shaft_z:

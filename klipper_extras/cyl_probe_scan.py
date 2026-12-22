@@ -23,18 +23,27 @@ class LegacyBound:
     @z_min_position.setter
     def z_min_position(self, value):
         self.session.z_position = value
-STATIONS = (-10., -5., 0., 5., 30., 75., 135., 200.)
+TAPER_STATION_FRACTIONS = (0., 5./215., 30./215., 75./215., 135./215., 200./215.)
 ANGLES = (0., 90., 180., 270.)
 FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
 
 
-def nominal_plan(center, axial_direction=1):
+def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
+                 taper_length=215., taper_angle=5.):
     x,y,z = center
     if axial_direction not in (-1, 1):
         raise ValueError("axial_direction must be -1 or 1")
+    if (not all(math.isfinite(v) for v in
+                (radius,collar_length,taper_length,taper_angle))
+            or radius <= 0 or collar_length <= 0 or taper_length <= 0
+            or not (0 < taper_angle < 45)
+            or radius-math.tan(math.radians(taper_angle))*taper_length <= 0):
+        raise ValueError("Invalid cylinder shape parameters")
+    stations=(-2.*collar_length/3.,-collar_length/3.,0.) + tuple(
+        f*taper_length for f in TAPER_STATION_FRACTIONS[1:])
     for a in ANGLES:
-        for t in STATIONS:
-            r = 60. - math.tan(math.radians(5))*max(0.,t)
+        for t in stations:
+            r = radius - math.tan(math.radians(taper_angle))*max(0.,t)
             for f in FRACTIONS:
                 yield (x+axial_direction*t,y+r*f,z+r*math.sqrt(1-f*f),a)
 
@@ -93,6 +102,10 @@ class CylProbeScan:
         ("transition_x","transition_x",None,None,None),
         ("shaft_y","shaft_y",None,None,None),
         ("shaft_z","shaft_z",None,None,None),
+        ("radius","radius",60.,.01,None),
+        ("collar_length","collar_length",15.,.01,None),
+        ("taper_length","taper_length",215.,.01,None),
+        ("taper_angle","taper_angle",5.,.01,44.99),
         ("x_min","xmin",None,None,None),("x_max","xmax",None,None,None),
         ("y_min","ymin",None,None,None),("y_max","ymax",None,None,None),
         ("clearance_z","clearance",None,None,None),
@@ -160,6 +173,11 @@ class CylProbeScan:
         for name,default in self.INTS:
             if values[name] not in (-1, 1):
                 raise ValueError("Invalid setting: "+name+" (use -1 or 1)")
+        radius,angle,length=(values["radius"],values["taper_angle"],
+                             values["taper_length"])
+        if (radius is not None and angle is not None and length is not None
+            and radius-math.tan(math.radians(angle))*length <= 0):
+            raise ValueError("Taper ends at zero or negative radius")
         for a,b in (("x_min","x_max"),("y_min","y_max"),("safe_min_z","clearance_z")):
             if values[a] is not None and values[b] is not None and values[a]>=values[b]:
                 raise ValueError(a+" must be less than "+b)
@@ -183,7 +201,8 @@ class CylProbeScan:
         center=(self.transition_x,self.shaft_y,self.shaft_z)
         self.center=center
         self.points=[] if self.point_only or None in center else list(
-            nominal_plan(center,self.axial_direction))
+            nominal_plan(center,self.axial_direction,self.radius,
+                         self.collar_length,self.taper_length,self.taper_angle))
 
     def configure(self,gcmd):
         if self.armed:
