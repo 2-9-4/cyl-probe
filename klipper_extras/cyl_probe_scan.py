@@ -120,11 +120,14 @@ class CylProbeScan:
         ("safe_min_z","floor",None,None,None),
         ("contact_window","window",2.,.01,5.),
         ("max_probe_travel","max_travel",None,.01,None),
-        ("xy_speed","xy_speed",15.,.01,50.),
-        ("z_speed","z_speed",3.,.01,10.),
-        ("a_speed","a_speed",15.,.01,60.),
-        ("a_accel","a_accel",30.,.01,180.),
-        ("probe_speed","probe_speed",2.,.01,5.),
+        # Speeds are machine-specific operator settings. Klipper's own
+        # stepper/kinematic limits remain authoritative; do not impose a
+        # second arbitrary ceiling here.
+        ("xy_speed","xy_speed",15.,.01,None),
+        ("z_speed","z_speed",3.,.01,None),
+        ("a_speed","a_speed",15.,.01,None),
+        ("a_accel","a_accel",30.,.01,None),
+        ("probe_speed","probe_speed",2.,.01,None),
         ("cold_max_temp","cold_max_temp",40.,20.,45.),
     )
     INTS = (("axial_direction",1),)
@@ -165,6 +168,7 @@ class CylProbeScan:
             ("CYL_DRY_RUN",self.dry_run),
             ("CYL_CONFIG",self.configure),("CYL_CONFIG_SHOW",self.show_config),
             ("CYL_DISARM",self.disarm),("CYL_TEST_POINT",self.test_point),
+            ("CYL_HOME",self.home),
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
             ("CYL_SCAN_DUMP",self.dump)):
             self.gcode.register_command(name,func)
@@ -499,6 +503,56 @@ class CylProbeScan:
         self.fault = None
         self.armed = True
         gcmd.respond_info("CYL_ARM: armed; first use CYL_TEST_POINT")
+
+    def home(self,gcmd):
+        """Run the owner-reviewed installed-fixture route and one point test."""
+        if gcmd.get_int("CONFIRM",0,minval=0,maxval=1) != 1:
+            raise gcmd.error("Use CYL_HOME CONFIRM=1 EXPECTED_Z=<contact Z> after inspecting the fixture")
+        try:
+            expected_z=gcmd.get_float("EXPECTED_Z")
+        except Exception:
+            raise gcmd.error("EXPECTED_Z=<reviewed nozzle-contact Z> is required")
+        if not math.isfinite(expected_z):
+            raise gcmd.error("EXPECTED_Z must be finite")
+        if self.rows:
+            raise gcmd.error("Dump existing samples before CYL_HOME; it re-indexes and resets the scan")
+        if self.armed:
+            raise gcmd.error("CYL_HOME requires a disarmed scanner")
+        if not self.fixture_installed or not self.allow_fixture_g28:
+            values=dict(self.settings)
+            values.update(fixture_installed=True,point_only=False,cold_probe=True,
+                          allow_fixture_g28=True)
+            try:
+                self._apply_settings(values)
+            except ValueError as e:
+                raise gcmd.error(str(e))
+        if self.point_only:
+            raise gcmd.error("CYL_HOME requires rotary mode (POINT_ONLY=0)")
+        try:
+            self._validate_settings(self.settings,complete=True)
+        except ValueError as e:
+            raise gcmd.error(str(e))
+        self.armed=False
+        self.test_passed=False
+        self.fault=None
+        # This is the physically reviewed route: homing ends at the park
+        # location; lift vertically before any horizontal travel.
+        self.gcode.run_script_from_command(
+            "MANUAL_STEPPER STEPPER=%s GCODE_AXIS="%self.rotary_name)
+        self.gcode.run_script_from_command("G28")
+        self.gcode.run_script_from_command("G90")
+        self.gcode.run_script_from_command("G0 Z175")
+        self.gcode.run_script_from_command("G0 X235 Y25")
+        # Establish rotary zero while stationary, then register its native A
+        # axis using the operator's configured limits.
+        self.gcode.run_script_from_command(
+            "MANUAL_STEPPER STEPPER=%s ENABLE=1 SET_POSITION=0"%self.rotary_name)
+        self.gcode.run_script_from_command(
+            "MANUAL_STEPPER STEPPER=%s GCODE_AXIS=A LIMIT_VELOCITY=%s LIMIT_ACCEL=%s"%
+            (self.rotary_name,self.a_speed,self.a_accel))
+        self.arm(self.gcode.create_gcode_command("CYL_ARM","",{"CONFIRM":"1"}))
+        self.test_point(self.gcode.create_gcode_command(
+            "CYL_TEST_POINT","",{"EXPECTED_Z":str(expected_z)}))
 
     def disarm(self,gcmd):
         self.armed = False

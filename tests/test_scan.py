@@ -96,6 +96,20 @@ def test_invalidate():
     assert s.fault
 
 
+def test_operator_speed_values_have_no_plugin_ceiling():
+    s=object.__new__(CylProbeScan)
+    values={name:default for name,_,default,_,_ in s.SETTINGS}
+    values.update({name:default for name,default in s.INTS})
+    values.update({name:default for name,default in s.BOOLS})
+    values.update(transition_x=220.,shaft_y=25.,shaft_z=108.531,
+                  x_min=10.,x_max=240.,y_min=12.,y_max=35.,
+                  clearance_z=175.,safe_min_z=140.,max_probe_travel=40.,
+                  xy_speed=200.,z_speed=10.,a_speed=600.,a_accel=1200.,
+                  probe_speed=5.,point_only=False,fixture_installed=True,
+                  allow_fixture_g28=True)
+    s._validate_settings(values,complete=True)
+
+
 class FakeToolhead:
     def __init__(self,position):
         self.p=list(position)
