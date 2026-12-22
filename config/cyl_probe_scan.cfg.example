@@ -3,9 +3,12 @@
 [cyl_probe_scan]
 point_only: True
 fixture_installed: False
+allow_fixture_g28: False
 cold_probe: True
 cold_max_temp: 40
 rotary_stepper: rotary
+# axial_direction: 1 for narrow end toward +X; -1 for narrow end toward -X.
+axial_direction: 1
 # transition_x:
 # shaft_y:
 # shaft_z:

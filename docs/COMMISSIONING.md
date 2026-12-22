@@ -1,5 +1,21 @@
 # Hardware commissioning (not yet executed)
 
+## Printer review (2026-12-22)
+
+Read-only inspection of the user's printer found:
+
+- Klipper revision: `9ef7a5b018ce7e5c35ea1a5f25ffe332d9bf9247` (working tree clean).
+- `probe.py` blob: `b295dac262679e260a0dfc4ad09e3d27bba055eb`.
+- `manual_stepper.py` blob: `b32f9148cf8ac98cae3868a93365a410ea9937ec`.
+- `toolhead.py` blob: `5f122435660d90e1beb38b3c3c39b80d36d0e419`.
+- These match the modern API blobs reviewed in [FIRST_TEST.md](FIRST_TEST.md). The scanner extra is symlinked into the installed Klipper tree, and its SHA-256 matches this checkout (`d9c01d4a6aef165f40093d978f1def5e00b46870d4aededbf48d4dc8366edcb1`).
+- The active config includes `cyl_probe.cfg`, with `point_only: True`, `fixture_installed: False`, and cold probing enabled. It has a configured rotary manual stepper, but does not register A at startup. This is consistent with point-only commissioning on the flat bed; it does not establish permission to mount or rotate the fixture.
+- The native Tap has zero XY offsets, three-sample median probing, and an activation macro that waits for a hot nozzle threshold only when needed. The installed bounded scanner uses its cold-probe path and checks actual/target temperatures. The printer's homing override sets a temporary Z position and moves before XY homing, then homes Z at a configured XY location; this is not safe to run with the mandrel installed. QGL probe coordinates are commented out in the inspected config.
+
+This review confirms software/API compatibility only. No hardware motion was performed. The shaft coordinates, installed swept envelope, probe lower bound, and axis/index measurements are still not fully established. The owner has since reported a proposed layout: narrow end toward -X, cylinder toward -Y, approximate mandrel center Y=25, flat center X=235, highest point Z=167, and candidate clearance Z=175. Treat these as preliminary operator estimates; Z=175 is only 8 mm above the reported top and has not been validated against the toolhead, supports, Tap travel or stopping distance. The reported negative-X narrow-end direction also conflicts with the current scanner's +X axial convention. Rotary scan is **not ready**.
+
+The owner reports the installed-fixture route has now been physically checked and works: heaters stay off, G28 ends in absolute positioning at X175 Y175 Z10, vertical-only lift to Z175 is clear, then horizontal-only move to X235 Y25 is clear. X235 is approximately the flat-face datum; the reported highest fixture point is Z167. This closes the clearance-route check for these exact moves. X235/Y25/Z167 is not a measured rotary shaft center and the whole angular swept envelope has not yet been characterized. Scanner changes now add explicit `allow_fixture_g28` and `axial_direction` settings; the former allows only G28 while retaining the other installed-fixture guards, and the latter reverses the nominal station X direction. Neither setting supplies missing geometry or validates probing/rotation. See [RUNTIME_SETUP.md](RUNTIME_SETUP.md) and [FIRST_TEST.md](FIRST_TEST.md).
+
 The original capture extra does not issue moves. The separate experimental scanner does; see [FIRST_TEST.md](FIRST_TEST.md) for its safety gates and installation. This document covers the read-only capture path. The following steps are for an operator familiar with Klipper. Do not use nominal values as motion limits.
 
 1. Record the exact Klipper revision (git -C ~/klipper rev-parse HEAD). Verify Tap normal operation, temperature activation and a Z home location clear of the entire addon. Review QGL, homing, cancel, purge and park macros.

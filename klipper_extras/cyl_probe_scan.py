@@ -28,13 +28,15 @@ ANGLES = (0., 90., 180., 270.)
 FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
 
 
-def nominal_plan(center):
+def nominal_plan(center, axial_direction=1):
     x,y,z = center
+    if axial_direction not in (-1, 1):
+        raise ValueError("axial_direction must be -1 or 1")
     for a in ANGLES:
         for t in STATIONS:
             r = 60. - math.tan(math.radians(5))*max(0.,t)
             for f in FRACTIONS:
-                yield (x+t,y+r*f,z+r*math.sqrt(1-f*f),a)
+                yield (x+axial_direction*t,y+r*f,z+r*math.sqrt(1-f*f),a)
 
 
 def git_blob(path):
@@ -104,7 +106,9 @@ class CylProbeScan:
         ("probe_speed","probe_speed",2.,.01,5.),
         ("cold_max_temp","cold_max_temp",40.,20.,45.),
     )
-    BOOLS = (("point_only",True),("fixture_installed",False),("cold_probe",True))
+    INTS = (("axial_direction",1),)
+    BOOLS = (("point_only",True),("fixture_installed",False),
+             ("cold_probe",True),("allow_fixture_g28",False))
     BLOCKED = ("G28","QUAD_GANTRY_LEVEL","BED_MESH_CALIBRATE",
                "BED_MESH_PROFILE","PRINT_START","PRINT_END",
                "PROBE","PROBE_ACCURACY","PROBE_CALIBRATE")
@@ -114,6 +118,8 @@ class CylProbeScan:
         self.rotary_name = config.get("rotary_stepper", "rotary")
         self.settings = {name:config.getfloat(name,default)
                          for name,attr,default,lo,hi in self.SETTINGS}
+        self.settings.update({name:config.getint(name,default)
+                              for name,default in self.INTS})
         self.settings.update({name:config.getboolean(name,default)
                               for name,default in self.BOOLS})
         self.cold_probe_active = False
@@ -151,6 +157,9 @@ class CylProbeScan:
                 continue
             if not math.isfinite(v) or (lo is not None and v<lo) or (hi is not None and v>hi):
                 raise ValueError("Invalid setting: "+name)
+        for name,default in self.INTS:
+            if values[name] not in (-1, 1):
+                raise ValueError("Invalid setting: "+name+" (use -1 or 1)")
         for a,b in (("x_min","x_max"),("y_min","y_max"),("safe_min_z","clearance_z")):
             if values[a] is not None and values[b] is not None and values[a]>=values[b]:
                 raise ValueError(a+" must be less than "+b)
@@ -159,17 +168,22 @@ class CylProbeScan:
                 raise ValueError("Point-only requires fixture removed; rotary requires FIXTURE_INSTALLED=1")
             if values["fixture_installed"] and not values["cold_probe"]:
                 raise ValueError("Cold probing required for current PLA fixture")
+        if values["allow_fixture_g28"] and not values["fixture_installed"]:
+            raise ValueError("allow_fixture_g28 requires fixture_installed=1")
 
     def _apply_settings(self, values):
         self._validate_settings(values)
         self.settings=dict(values)
         for name,attr,default,lo,hi in self.SETTINGS:
             setattr(self,attr,values[name])
+        for name,default in self.INTS:
+            setattr(self,name,values[name])
         for name,default in self.BOOLS:
             setattr(self,name,values[name])
         center=(self.transition_x,self.shaft_y,self.shaft_z)
         self.center=center
-        self.points=[] if self.point_only or None in center else list(nominal_plan(center))
+        self.points=[] if self.point_only or None in center else list(
+            nominal_plan(center,self.axial_direction))
 
     def configure(self,gcmd):
         if self.armed:
@@ -178,6 +192,7 @@ class CylProbeScan:
         if not raw:
             return self.show_config(gcmd)
         keys={name.upper() for name,attr,default,lo,hi in self.SETTINGS}
+        keys.update(name.upper() for name,default in self.INTS)
         keys.update(name.upper() for name,default in self.BOOLS)
         unknown=set(raw)-keys-{"RESET","CONFIRM"}
         if unknown:
@@ -188,6 +203,9 @@ class CylProbeScan:
         for name,attr,default,lo,hi in self.SETTINGS:
             if name.upper() in raw:
                 values[name]=gcmd.get_float(name.upper())
+        for name,default in self.INTS:
+            if name.upper() in raw:
+                values[name]=gcmd.get_int(name.upper())
         for name,default in self.BOOLS:
             if name.upper() in raw:
                 values[name]=bool(gcmd.get_int(name.upper(),minval=0,maxval=1))
@@ -227,7 +245,8 @@ class CylProbeScan:
             old=self.gcode.register_command(name,None)
             if old is not None:
                 def guard(gcmd,old=old,name=name):
-                    if self.fixture_installed:
+                    if (self.fixture_installed
+                        and not (name == "G28" and self.allow_fixture_g28)):
                         # Clearing mesh is intentionally not blocked.
                         raise gcmd.error(name+" blocked: rotary fixture installed; use reviewed rotary procedure")
                     return old(gcmd)

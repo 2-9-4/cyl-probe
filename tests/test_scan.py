@@ -44,6 +44,18 @@ def test_plan_matches_offline():
     np.testing.assert_allclose(list(nominal_plan((115,150,75))),list(plan((115,150,75))))
 
 
+def test_plan_supports_negative_x_axis():
+    forward=list(nominal_plan((235,25,107),1))
+    reverse=list(nominal_plan((235,25,107),-1))
+    assert reverse[0][0] == pytest.approx(245.)
+    assert reverse[8][0] == pytest.approx(240.)
+    assert reverse[16][0] == pytest.approx(235.)
+    assert reverse[24][0] == pytest.approx(230.)
+    assert all(p[1:] == q[1:] for p,q in zip(forward,reverse))
+    with pytest.raises(ValueError,match="-1 or 1"):
+        list(nominal_plan((235,25,107),0))
+
+
 def scan_fixture():
     s=object.__new__(CylProbeScan)
     s.xmin,s.xmax,s.ymin,s.ymax=0,350,0,350
@@ -212,6 +224,7 @@ def setup_fixture():
     s=object.__new__(CylProbeScan)
     s.rotary_name="rotary"
     s.settings={name:default for name,attr,default,lo,hi in s.SETTINGS}
+    s.settings.update({name:default for name,default in s.INTS})
     s.settings.update(dict(s.BOOLS))
     s._apply_settings(s.settings)
     s.rows=[]
@@ -290,4 +303,28 @@ def test_fixture_guard():
     s.fixture_installed=True
     with pytest.raises(RuntimeError,match="blocked"):
         handlers["QUAD_GANTRY_LEVEL"](FakeCommand())
+    assert calls==["home"]
+
+
+def test_fixture_g28_requires_explicit_safe_path():
+    s=setup_fixture()
+    calls=[]
+    handlers={"G28":lambda cmd:calls.append("home"),
+              "PROBE":lambda cmd:calls.append("probe")}
+    def register(name,fn):
+        if fn is None: return handlers.pop(name,None)
+        handlers[name]=fn
+    s.gcode=SimpleNamespace(register_command=register)
+    s.fixture_installed=True
+    s._install_guards()
+    with pytest.raises(RuntimeError,match="blocked"):
+        handlers["G28"](FakeCommand())
+    s.settings["fixture_installed"]=True
+    s.settings["point_only"]=False
+    s.settings["allow_fixture_g28"]=True
+    s._apply_settings(s.settings)
+    s._install_guards()
+    handlers["G28"](FakeCommand())
+    with pytest.raises(RuntimeError,match="blocked"):
+        handlers["PROBE"](FakeCommand())
     assert calls==["home"]

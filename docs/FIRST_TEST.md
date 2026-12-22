@@ -12,7 +12,7 @@ Upstream Klipper probe.py git blob b295dac262679e260a0dfc4ad09e3d27bba055eb: sta
 
 - git -C ~/klipper rev-parse HEAD; git -C ~/klipper status --short; git -C ~/klipper hash-object klippy/extras/probe.py
 - printer.cfg and included files that define printer, stepper_x/y/z, probe/Tap, safe_z_home/homing_override, QGL, bed_mesh, axis_twist_compensation, macros for homing/activation/cancel, rotary driver and manual_stepper if present. Remove credentials/tokens, unrelated macros and network secrets.
-- Physical shaft orientation, approximate collar transition X, shaft Y and Z in machine coordinates, fixture swept envelope, safe Z clearance, actual index/gear ratio, available X/Y/Z and angular travel, and known nozzle tip geometry. Tell us if narrow end is toward -X; current scanner requires +X.
+- Physical shaft orientation, approximate collar transition X, shaft Y and Z in machine coordinates, fixture swept envelope, safe Z clearance, actual index/gear ratio, available X/Y/Z and angular travel, and known nozzle tip geometry. The scanner now supports `AXIAL_DIRECTION=-1` for narrow end toward -X; this changes nominal station order only and does not replace measured geometry or envelope review.
 - If rotary has not been installed, first qualify only the numerical and native Tap portions; do not fabricate coordinates.
 
 ## Install and configure after review
@@ -33,4 +33,4 @@ CYL_CHECK validates API and all 224 nominal points against configured numerical 
 
 Scanner uses nominal sampling at four angles, fixed x stations relative to transition seed, assumes small skew and known approximate collar location. If the seed is off, collar samples may be lost and fit rejected. Does not search blindly for edges. No angular encoder feedback, no automatic home, no automatic fit on Pi, no saved profiles or print transform. Explicit operator assertion required for initial index and clearance. No automatic recovery movement, no claim of hardware safety. Tests exercise scoped restoration, dry plan, numeric bounds, mandatory point test, ordered fake motion and no recovery motion on error; full integration with real Klipper hardware remains unverified.
 
-Updated setup: use [RUNTIME_SETUP.md](RUNTIME_SETUP.md) for adjustable live coordinates, mandatory PLA cold-probe checks and fixture declaration. Earlier installation and homing examples must be read in that context. Do not run conventional G28 with the fixture installed.
+Updated setup: use [RUNTIME_SETUP.md](RUNTIME_SETUP.md) for adjustable live coordinates, mandatory PLA cold-probe checks and fixture declaration. The owner has physically verified the installed-fixture route: G28 ends at X175 Y175 Z10; separate `G0 Z175` then `G0 X235 Y25` are clear. The scanner can now allow G28 only with explicit `ALLOW_FIXTURE_G28=1` while fixture-installed is declared; it does not perform the subsequent lift/move. Do not bypass fixture guards by declaring the fixture removed.
