@@ -4,7 +4,7 @@ Experimental rotary mandrel calibration and printing support for a removable Vor
 
 ## Current status
 
-Phase 2: offline calibration, synthetic fixture, dry planning, read-only capture and experimental bounded native Tap scanning. No physical qualification, motion transform or extrusion yet. Follow [FIRST_TEST.md](docs/FIRST_TEST.md) before enabling scan motion. Read [design](docs/DESIGN.md), [handoff](AGENTS.md), and [commissioning](docs/COMMISSIONING.md).
+Phase 2: offline calibration, synthetic fixture, dry planning, read-only capture and experimental bounded native Tap scanning. Installed printer API is reviewed and the staged installed-fixture homing/clearance route was checked. No physical probe, rotary scan, motion transform or extrusion has been qualified. Follow [FIRST_TEST.md](docs/FIRST_TEST.md) before enabling scan motion. Read [design](docs/DESIGN.md), [handoff](AGENTS.md), and [commissioning](docs/COMMISSIONING.md).
 
 ## Geometry
 
@@ -43,7 +43,7 @@ The intent, coordinate definitions, non-goals, safety gates and continuation ins
 
 ## Verified baseline
 
-GitHub Actions [run 49222168219](https://github.com/2-9-4/cyl-probe/actions/runs/49222168219) passed on Python 3.10 and 3.12 (commit df2ab5806b475d5d8497df89e0321799137c42ff): pytest plus simulate/fit/plan CLI smoke tests. This is synthetic/offline validation only; no printer hardware has been tested.
+GitHub Actions [run 49222168219](https://github.com/2-9-4/cyl-probe/actions/runs/49222168219) passed on Python 3.10 and 3.12 (commit df2ab5806b475d5d8497df89e0321799137c42ff): pytest plus simulate/fit/plan CLI smoke tests. This is synthetic/offline validation only. A later staged homing/clearance route was checked on the printer; no probe or rotary scan has been tested.
 
 Ordered continuation: [#1 native A/Tap qualification](https://github.com/2-9-4/cyl-probe/issues/1) → [#2 bounded probing](https://github.com/2-9-4/cyl-probe/issues/2) → [#3 physical calibration and mesh](https://github.com/2-9-4/cyl-probe/issues/3) → [#4 transforms and motion planner](https://github.com/2-9-4/cyl-probe/issues/4) → [#5 toolpath and shell printing](https://github.com/2-9-4/cyl-probe/issues/5).
 
