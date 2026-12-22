@@ -171,6 +171,31 @@ def test_probe_failure_stops_batch(monkeypatch):
     assert th.p[2]==131
 
 
+def test_probe_xy_microstep_quantization_is_tolerated(monkeypatch):
+    s,th=measurement_fixture(monkeypatch)
+    import klipper_extras.cyl_probe_scan as mod
+    def quantized(probe,helper,cmd,lower):
+        th.p[2]=131
+        return SimpleNamespace(bed_x=th.p[0]+.006,
+                               bed_y=th.p[1]-.006,bed_z=130.)
+    monkeypatch.setattr(mod,"bounded_probe",quantized)
+    s.run(FakeCommand(COUNT=1))
+    assert s.index==1
+    assert s.rows[0]==pytest.approx((115.006,149.994,130.,90))
+
+
+def test_probe_xy_diagnostic_reports_large_offset(monkeypatch):
+    s,th=measurement_fixture(monkeypatch)
+    import klipper_extras.cyl_probe_scan as mod
+    def displaced(probe,helper,cmd,lower):
+        th.p[2]=131
+        return SimpleNamespace(bed_x=th.p[0]+.03,
+                               bed_y=th.p[1],bed_z=130.)
+    monkeypatch.setattr(mod,"bounded_probe",displaced)
+    with pytest.raises(RuntimeError,match="delta X=0.030000"):
+        s.run(FakeCommand(COUNT=1))
+
+
 def test_scan_requires_point_test(monkeypatch):
     s,th=measurement_fixture(monkeypatch)
     s.test_passed=False

@@ -26,6 +26,8 @@ class LegacyBound:
 TAPER_STATION_FRACTIONS = (0., 5./215., 30./215., 75./215., 135./215., 200./215.)
 ANGLES = (0., 90., 180., 270.)
 FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
+PROBE_XY_TOLERANCE = .02
+A_POSITION_TOLERANCE = .002
 
 
 def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
@@ -554,8 +556,13 @@ class CylProbeScan:
         if not all(math.isfinite(v) for v in xyz):
             raise ValueError("Nonfinite probe result")
         p,_ = self._state(th,idx,False)
-        if max(abs(xyz[0]-x),abs(xyz[1]-y),abs(p[idx]-a)) > .002:
-            raise ValueError("Unexpected XY/A after probe")
+        dx,dy,da=xyz[0]-x,xyz[1]-y,p[idx]-a
+        if max(abs(dx),abs(dy)) > PROBE_XY_TOLERANCE or abs(da)>A_POSITION_TOLERANCE:
+            raise ValueError("Unexpected XY/A after probe: "
+                "target X=%.6f Y=%.6f A=%.6f; result X=%.6f Y=%.6f A=%.6f; "
+                "delta X=%.6f Y=%.6f A=%.6f; XY tolerance=%.3f A tolerance=%.3f"%
+                (x,y,a,xyz[0],xyz[1],p[idx],dx,dy,da,
+                 PROBE_XY_TOLERANCE,A_POSITION_TOLERANCE))
         if abs(xyz[2]-expected) > self.window:
             raise ValueError("Contact outside reviewed prediction window")
         th.manual_move([None,None,self.clearance],self.z_speed)
