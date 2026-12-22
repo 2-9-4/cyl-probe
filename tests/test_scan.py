@@ -126,10 +126,68 @@ class FakeCommand:
     def __init__(self,**params):
         self.params=params
         self.messages=[]
-    def get_float(self,k): return float(self.params[k])
+    def get_float(self,k,default=None): return float(self.params.get(k,default))
     def get_int(self,k,default=0,**kw): return int(self.params.get(k,default))
     def respond_info(self,s): self.messages.append(s)
     def error(self,s): return RuntimeError(s)
+
+
+def test_cyl_fit_uses_buffered_rows_and_configured_seed(monkeypatch):
+    import cyl_probe.calibration as calibration
+    s=object.__new__(CylProbeScan)
+    s.rows=[(1.,2.,3.,4.)]*44
+    s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
+    s.axial_direction=1
+    seen={}
+    def fake_fit(rows,seed,max_rms,max_error):
+        seen.update(rows=rows,seed=seed,max_rms=max_rms,max_error=max_error)
+        return None,{"status":"diagnostic_only","sample_count":len(rows)}
+    monkeypatch.setattr(calibration,"fit",fake_fit)
+    cmd=FakeCommand()
+    s.fit_scan(cmd)
+    np.testing.assert_allclose(seen["seed"],(220.,25.,107.))
+    assert len(seen["rows"])==44
+    assert "diagnostic_only" in cmd.messages[0]
+
+
+def test_cyl_fit_allows_explicit_seed_override(monkeypatch):
+    import cyl_probe.calibration as calibration
+    s=object.__new__(CylProbeScan)
+    s.rows=[(1.,2.,3.,4.)]*44
+    s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
+    s.axial_direction=1
+    seen={}
+    def fake_fit(rows,seed,*thresholds):
+        seen["seed"]=seed
+        return None,{"status":"rejected"}
+    monkeypatch.setattr(calibration,"fit",fake_fit)
+    s.fit_scan(FakeCommand(SEED_X=232,SEED_Y=24.5,SEED_Z=106.8))
+    np.testing.assert_allclose(seen["seed"],(232.,24.5,106.8))
+
+
+def test_cyl_fit_reflects_negative_x_axis_and_angle(monkeypatch):
+    import cyl_probe.calibration as calibration
+    s=object.__new__(CylProbeScan)
+    s.rows=[(10.,20.,30.,90.)]*44
+    s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
+    s.axial_direction=-1
+    seen={}
+    def fake_fit(rows,seed,*thresholds):
+        seen["rows"]=rows
+        seen["seed"]=seed
+        return None,{"status":"rejected","shaft_origin_mm":[-220.,25.,107.],
+                     "transition_center_a0_mm":[-228.,25.,107.],
+                     "shaft_direction":[1.,0.,0.],
+                     "mandrel_direction_a0":[1.,0.,0.],
+                     "fixed_x_mm":-220.,"parameters":[1.]}
+    monkeypatch.setattr(calibration,"fit",fake_fit)
+    cmd=FakeCommand()
+    s.fit_scan(cmd)
+    np.testing.assert_allclose(seen["rows"][0],(-10.,20.,30.,-90.))
+    np.testing.assert_allclose(seen["seed"],(-220.,25.,107.))
+    assert '"shaft_origin_mm": [\n    220.0' in cmd.messages[0]
+    assert '"axial_direction": -1' in cmd.messages[0]
+    assert '"parameters"' not in cmd.messages[0]
 
 
 def measurement_fixture(monkeypatch,fail=False):

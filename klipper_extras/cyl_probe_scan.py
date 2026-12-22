@@ -1,9 +1,13 @@
 """Experimental bounded rotary probing for upstream PrinterProbe.
-No external dependencies. Only explicit CYL_* commands move hardware.
+Numerical dependencies are loaded lazily by CYL_FIT only. Only explicit
+CYL_* commands move hardware.
 """
 import hashlib
 import inspect
+import json
 import math
+import os
+import sys
 
 # Reviewed upstream git blob; do not relax without reviewing probe internals.
 PROBE_BLOB = "b295dac262679e260a0dfc4ad09e3d27bba055eb"
@@ -170,7 +174,7 @@ class CylProbeScan:
             ("CYL_DISARM",self.disarm),("CYL_TEST_POINT",self.test_point),
             ("CYL_HOME",self.home),
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
-            ("CYL_SCAN_DUMP",self.dump)):
+            ("CYL_SCAN_DUMP",self.dump),("CYL_FIT",self.fit_scan)):
             self.gcode.register_command(name,func)
 
     def _validate_settings(self, values, complete=False):
@@ -671,6 +675,46 @@ class CylProbeScan:
     def dump(self,gcmd):
         gcmd.respond_info("x,y,z,a\n"+"\n".join(
             ",".join("%.9f"%v for v in row) for row in self.rows))
+
+    def fit_scan(self,gcmd):
+        """Run the offline geometric diagnostic over buffered scan rows."""
+        if len(self.rows)<44:
+            raise gcmd.error("CYL_FIT requires at least 44 buffered scan samples")
+        try:
+            repo_root=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+            if repo_root not in sys.path:
+                sys.path.insert(0,repo_root)
+            from cyl_probe.calibration import fit
+            import numpy as np
+            seed=np.array((gcmd.get_float("SEED_X",self.transition_x),
+                           gcmd.get_float("SEED_Y",self.shaft_y),
+                           gcmd.get_float("SEED_Z",self.shaft_z)),dtype=float)
+            max_rms=gcmd.get_float("MAX_RMS",.10)
+            max_error=gcmd.get_float("MAX_ERROR",.30)
+            points=np.asarray(self.rows,dtype=float)
+            report_direction=self.axial_direction
+            if self.axial_direction == -1:
+                # Fit's canonical frame points from collar toward the narrow
+                # end along +X. Reflect X and A to preserve that convention.
+                points=points.copy()
+                points[:,0]*=-1.
+                points[:,3]*=-1.
+                seed=seed.copy()
+                seed[0]*=-1.
+            _,report=fit(points,seed,max_rms,max_error)
+            if report_direction == -1:
+                for key in ("shaft_origin_mm","transition_center_a0_mm",
+                            "shaft_direction","mandrel_direction_a0"):
+                    report[key][0]*=-1.
+                report["fixed_x_mm"]*=-1.
+                report["axial_direction"]=-1
+                report.pop("parameters",None)
+            else:
+                report["axial_direction"]=1
+            gcmd.respond_info("CYL_FIT diagnostic only; no motion or file writes:\n"+
+                              json.dumps(report,indent=2,allow_nan=False))
+        except Exception as e:
+            raise gcmd.error("CYL_FIT failed: "+str(e))
 
 
 def load_config(config):
