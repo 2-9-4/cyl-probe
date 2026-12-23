@@ -38,11 +38,43 @@ def main():
         q.add_argument("--output",required=True,type=Path)
         if cmd == "simulate":
             q.add_argument("--seed",type=int,default=7)
+    q = sub.add_parser("compile", help="compile non-executable rotary G-code for inspection")
+    q.add_argument("job", type=Path)
+    q.add_argument("--profile", required=True, type=Path)
+    q.add_argument("--limits", required=True, type=Path)
+    q.add_argument("--output", required=True, type=Path)
+    q.add_argument("--preview", required=True, type=Path)
+    q.add_argument("--radius-tolerance", type=float, default=1.0)
+    q = sub.add_parser("preview", help="independently parse and visualize emitted dry-run G-code")
+    q.add_argument("gcode", type=Path)
+    q.add_argument("--profile", required=True, type=Path)
+    q.add_argument("--output", required=True, type=Path)
     args = p.parse_args()
     try:
         if args.output.exists():
             raise ValueError("output already exists; choose a new path")
-        if args.cmd == "simulate":
+        if args.cmd == "compile":
+            from .toolpath import read_object, job_from_dict, model_from_profile, limits_from_dict, compile_job
+            from .toolpath_preview import render_html
+            if args.preview.exists() or args.preview.resolve() == args.output.resolve():
+                raise ValueError("preview output must be a new, distinct path")
+            model = model_from_profile(read_object(args.profile))
+            gcode = compile_job(job_from_dict(read_object(args.job)), model,
+                                limits_from_dict(read_object(args.limits)), args.radius_tolerance)
+            html = render_html(gcode, model)
+            # No output until both compilation and independent parsing succeed.
+            with args.output.open("x") as f:
+                f.write(gcode)
+            with args.preview.open("x") as f:
+                f.write(html)
+            print("DRY RUN ONLY: every G-code command is commented out. Open the HTML preview.")
+        elif args.cmd == "preview":
+            from .toolpath import read_object, model_from_profile
+            from .toolpath_preview import render_html
+            html = render_html(args.gcode.read_text(), model_from_profile(read_object(args.profile)))
+            with args.output.open("x") as f:
+                f.write(html)
+        elif args.cmd == "simulate":
             truth,rows = synthetic(args.seed_center,args.seed)
             write_csv(args.output,rows)
             print(json.dumps(truth.describe(),indent=2))
@@ -59,7 +91,7 @@ def main():
                 return 2
             with args.output.open("x") as f:
                 f.write(payload+"\n")
-    except (ValueError,OSError) as exc:
+    except (ValueError,OSError,TypeError,KeyError,OverflowError) as exc:
         p.exit(2,f"error: {exc}\n")
     return 0
 

@@ -1,0 +1,116 @@
+# Offline rotary grid toolpaths — diagnostic only
+
+This first compiler supports repeated radial layers of stroke grids,
+not arbitrary 3D slicing. The LineStudio Rotary Toolpath Output node
+exports the machine-independent cylpath-v1 contract. Each shell is a
+separate job. No support generation, thick solids, variable extrusion
+width, intersection compensation or arbitrary curved toolpaths.
+
+## Reproduce offline
+
+From the repository root, install the ordinary offline extras
+(`pip install -e '.[test]'`), then:
+
+```bash
+python -m cyl_probe simulate --output samples.csv
+python -m cyl_probe fit samples.csv --seed-center 115 150 75 --output profile.json
+python -m cyl_probe compile examples/grid.cylpath.json \
+  --profile profile.json --limits examples/rotary-limits.synthetic.json \
+  --output grid.dry.gcode --preview grid-preview.html
+```
+
+Open grid-preview.html in any modern browser, no server/dependencies.
+The preview parses the emitted G-code, verifies that the profile matches,
+then inverse-transforms its actual XYZ/A endpoints into the material
+frame. Rotate the view, isolate a radial layer, show/hide travels,
+scrub/play through moves, or switch to stationary machine XYZ.
+The displayed lines are centerlines, not physical bead simulation.
+It also reports recorded extrusion, angle range and endpoint bounds.
+
+Regenerate the preview independently after compilation:
+
+```bash
+python -m cyl_probe preview grid.dry.gcode --profile profile.json \
+  --output grid-review.html
+```
+
+The sample limits and fitted profile are **synthetic only**, not printer
+configuration. For a real diagnostic job supply your own reviewed X/Y/Z/A
+ranges, clearance Z, initial physical A, speed limits, filament and
+retraction values. All output files must not already exist.
+
+## Wire contract
+
+A JSON object with `schema: "cylpath-v1"`, `surface` (s_start_mm,
+s_end_mm, radius_start_mm, radius_end_mm), `print` (layers,
+layer_height_mm, bead_width_mm, print_speed_mm_s), and `paths`: arrays
+of ordered [S mm, material azimuth degrees] points. S is axial distance
+from the nominal large face, not the transition. Azimuth zero follows
+Model.point; positive phase requires positive A to bring it to the
+crown on a concentric mandrel. Never wrap individual motion coordinates.
+A full ring from 0 to 360 retains the complete revolution. The compiler
+only shifts each entire path by whole turns to reduce repositioning.
+
+The design radius is compared against measured radius at each end and
+the collar transition where applicable (default tolerance 1 mm). A
+linear frustum covering the cylindrical collar may fail; use separate
+charts, or restrict printing to the taper starting at S=15. The nominal
+face datum hasn't been physically measured, and this implementation
+doesn't extrapolate beyond the specified 230 mm extent.
+
+## Transform and candidate motion
+
+For each station and material azimuth solve the shaft angle that makes
+that material point the uppermost point of its ring, taking into account
+fitted shaft yaw/pitch, mandrel tilt and eccentricity. Apply layer
+height radially in the mandrel frame (nozzle H = layer × layer height).
+Split moves at the collar transition, at 2 mm material arc length /
+3 degrees, and further on sampled XYZ/A midpoint error > 0.02 mm /
+0.02 degrees. Integrate material distance at the bead mid-height and
+compute filament from a rounded-rectangle bead section. Repeat exactly
+the same centerlines for each radial layer. At crossings, both strokes
+deposit: expect potential buildup; no overlap compensation yet.
+
+Between paths: retract (except before the first stroke), lift to the
+declared global clearance, rotate independently, reposition XYZ at
+clearance, descend, prime. Preserve generator path order. This is not
+a collision proof; support/chuck/nozzle geometry and previously printed
+material require separate validation. No printer-specific start/end
+macros or real homing commands are produced. The first commented
+position represents an assumed initial safe-clearance location.
+
+Candidate G1 feed for a mixed move uses XYZ distance divided by time
+from physical surface distance and declared velocity limits; pure A
+uses degrees/min. This is not proof of stock Klipper extrusion,
+acceleration, lookahead or pressure advance behavior. Near-rotary
+moves must be characterized before any hardware printing. The compiler
+does not use a residual runout map (not implemented in main yet).
+
+**All commands including G90, M83 and G1 are prefixed with `;DRY `.**
+The strict parser recognizes only this restricted format, with absolute
+XYZ/A, relative E, explicit F, layer and motion markers. It rejects any
+actual executable lines, off-contract data or a different calibration
+fingerprint. No executable mode or bypass is provided. Use only for
+offline validation; the calibrated transform/normal-distance convention
+and surface-space planner still require physical qualification.
+
+## Updated Klipper
+
+User reports upgrading to Klipper 0.14-series (exact revision unknown).
+Do not assume this alone proves the extra-axis or bounded probe APIs.
+Before printing capture:
+
+```bash
+git -C ~/klipper describe --always --tags --dirty
+git -C ~/klipper rev-parse HEAD
+git -C ~/klipper hash-object klippy/extras/probe.py
+git -C ~/klipper hash-object klippy/extras/manual_stepper.py
+```
+
+Proceed through the existing #1–#4 physical gates: safe installed-fixture
+homing, reproducible A index/sign, bounded point probe and no-trigger
+behavior, multi-angle calibration and residual validation, qualified
+native rotary registration, dry motion, pure and mixed rotary extrusion
+timing/safety/pressure advance. Only then consider an opt-in host
+planner extension and enabling executable print output. Do not weaken
+normal extrusion safety or globally alter non-rotary printing.

@@ -1,0 +1,14 @@
+{
+  "x": [0, 400],
+  "y": [0, 400],
+  "z": [0, 300],
+  "a": [-100000, 100000],
+  "safe_z_mm": 170,
+  "xyz_speed_mm_s": 40,
+  "a_speed_deg_s": 60,
+  "z_speed_mm_s": 5,
+  "filament_diameter_mm": 1.75,
+  "retract_mm": 0.6,
+  "retract_speed_mm_s": 20,
+  "initial_a_deg": 0
+}

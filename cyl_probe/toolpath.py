@@ -1,0 +1,344 @@
+"""Offline narrow-scope rotary grid compiler. Never issues hardware commands.
+
+All G-code records are commented out, including positioning/modal commands.
+A numerical calibration is not authorization to print.
+"""
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import numpy as np
+from .geometry import COLLAR, LENGTH, Model, rotate_local, unit
+
+SCHEMA = "cylpath-v1"
+MAX_POINTS = 500_000
+MAX_MOVES = 1_000_000
+# Five-point integration on the smooth side of each collar transition.
+NODES, WEIGHTS = np.polynomial.legendre.leggauss(5)
+
+
+def number(value, name, lo=None, hi=None):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name}: expected finite number")
+    if (lo is not None and value < lo) or (hi is not None and value > hi):
+        raise ValueError(f"{name}: outside supported range")
+    return float(value)
+
+
+def read_object(path):
+    with Path(path).open() as f:
+        obj = json.load(f)
+    if not isinstance(obj, dict):
+        raise ValueError(f"{path}: expected JSON object")
+    return obj
+
+
+@dataclass(frozen=True)
+class Job:
+    start: float
+    end: float
+    r0: float
+    r1: float
+    layers: int
+    height: float
+    width: float
+    speed: float
+    paths: tuple
+
+
+def job_from_dict(doc):
+    if doc.get("schema") != SCHEMA:
+        raise ValueError("expected cylpath-v1 job")
+    s, p, paths = doc["surface"], doc["print"], doc["paths"]
+    start = number(s["s_start_mm"], "S start", 0, LENGTH)
+    end = number(s["s_end_mm"], "S end", 0, LENGTH)
+    if end <= start:
+        raise ValueError("empty axial extent")
+    layers = number(p["layers"], "layers", 1, 32)
+    if not layers.is_integer():
+        raise ValueError("layers must be integral")
+    height = number(p["layer_height_mm"], "height", .05, 1)
+    width = number(p["bead_width_mm"], "width", height, 3)
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("expected nonempty paths")
+    cleaned, count = [], 0
+    for path in paths:
+        if not isinstance(path, list) or len(path) < 2:
+            raise ValueError("expected paths of at least two [S, theta] points")
+        pts = []
+        for pair in path:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError("expected [S, theta] point")
+            point = (number(pair[0], "S", start-1e-6, end+1e-6),
+                     number(pair[1], "material angle", -360_360, 360_360))
+            point = (min(end, max(start, point[0])), point[1])
+            if not pts or point != pts[-1]:
+                pts.append(point)
+            count += 1
+            if count > MAX_POINTS:
+                raise ValueError("point budget exceeded")
+        if len(pts) >= 2:
+            cleaned.append(tuple(pts))
+    if not cleaned:
+        raise ValueError("all paths degenerate")
+    return Job(start, end, number(s["radius_start_mm"], "start radius", .1),
+               number(s["radius_end_mm"], "end radius", .1), int(layers), height, width,
+               number(p["print_speed_mm_s"], "surface speed", .1, 100), tuple(cleaned))
+
+
+def model_from_profile(profile):
+    if profile.get("schema_version") != 1 or profile.get("status") != "diagnostic_only":
+        raise ValueError("expected accepted diagnostic calibration (schema 1)")
+    params = profile["parameters"]
+    if not isinstance(params, list) or len(params) != 11:
+        raise ValueError("invalid calibration parameters")
+    p = np.array([number(x, "calibration parameter") for x in params])
+    model = Model(number(profile["fixed_x_mm"], "fixed X"), p)
+    if p[9] <= 0 or p[10] < 0 or model.radius(LENGTH-COLLAR) <= 0:
+        raise ValueError("invalid fitted radius/taper")
+    if np.max(np.abs(p[2:4])) > .2 or np.max(np.abs(p[7:9])) > .15:
+        raise ValueError("axis outside supported small-skew model")
+    return model
+
+
+@dataclass(frozen=True)
+class Limits:
+    axes: tuple
+    safe_z: float
+    xyz_speed: float
+    a_speed: float
+    z_speed: float
+    filament: float
+    retract: float
+    retract_speed: float
+    initial_a: float
+
+
+def limits_from_dict(doc):
+    axes = []
+    for name in "xyza":
+        pair = doc[name]
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"expected {name} minimum/maximum")
+        lo, hi = [number(x, name) for x in pair]
+        if hi <= lo:
+            raise ValueError(f"invalid {name} limits")
+        axes.append((lo, hi))
+    return Limits(tuple(axes), number(doc["safe_z_mm"], "clearance", *axes[2]),
+                  number(doc["xyz_speed_mm_s"], "XYZ speed", .1, 200),
+                  number(doc["a_speed_deg_s"], "A speed", .1, 360),
+                  number(doc["z_speed_mm_s"], "Z speed", .1, 30),
+                  number(doc["filament_diameter_mm"], "filament diameter", 1, 3),
+                  number(doc["retract_mm"], "retract", 0, 5),
+                  number(doc["retract_speed_mm_s"], "retract speed", .1, 50),
+                  number(doc["initial_a_deg"], "initial A", *axes[3]))
+
+
+class Crown:
+    """Map each material azimuth to the physical A maximizing ring height.
+
+    Material azimuth follows geometry.Model.point: positive phi rotates
+    towards local b; positive shaft A brings that azimuth to the crown.
+    Solve dz/dphi = 0 analytically, selecting the upper solution.
+    """
+    def __init__(self, model):
+        self.model = model
+        self.w = model.direction
+        self.n = unit(np.array([0., 0., 1.]) - self.w[2]*self.w)
+        self.b = np.cross(self.n, self.w)
+        self.frame = model.frame
+        self.origin = model.shaft_origin
+        self.vertical = self.frame[2]
+
+    def point(self, s, phi, h):
+        phi_rad = math.radians(phi % 360)
+        c, sn = math.cos(phi_rad), math.sin(phi_rad)
+        v = c*self.n+sn*self.b
+        derivative = -sn*self.n+c*self.b
+        # b.z is zero by basis construction. Include shaft pitch and
+        # mandrel-axis tilt instead of assuming angle==motor coordinate.
+        dc = self.vertical[2]*derivative[1]
+        ds = self.vertical[2]*derivative[2]
+        rhs = -self.vertical[0]*derivative[0]
+        amplitude = math.hypot(dc, ds)
+        if amplitude <= abs(rhs):
+            raise ValueError("upper crown not observable")
+        phase = math.atan2(ds, dc)
+        a1 = math.asin(rhs/amplitude)-phase
+        a2 = math.pi-math.asin(rhs/amplitude)-phase
+        a_deg = max((math.degrees(a1), math.degrees(a2)),
+                    key=lambda a: float((rotate_local(v, a) @ self.frame.T)[2]))
+        a_deg += 360*round((phi-a_deg)/360)
+        t = s-COLLAR
+        local = self.model.center + t*self.w + (self.model.radius(t)+h)*v
+        xyz = self.origin + rotate_local(local, a_deg) @ self.frame.T
+        return np.array([*xyz, a_deg])
+
+    def material(self, xyza):
+        """Inverse mapping of the recorded actual G-code endpoints."""
+        xyz = self.model.unrotate(np.asarray(xyza)[:, :4]) - self.model.center
+        return np.column_stack((xyz @ self.w + COLLAR, xyz @ self.b, xyz @ self.n))
+
+
+def surface_length(model, p, q, h):
+    s0, a0 = p
+    s1, a1 = q
+    ds, da = s1-s0, math.radians(a1-a0)
+    mid = (s0+s1)/2
+    half = ds/2
+    r = model.radius(mid+half*NODES-COLLAR)+h
+    dr = -model.p[10]*ds if mid > COLLAR else 0
+    return float(np.dot(WEIGHTS, np.sqrt(ds*ds+dr*dr+(r*da)**2)) / 2)
+
+
+def split_collar(p, q):
+    if (p[0]-COLLAR)*(q[0]-COLLAR) < 0:
+        t = (COLLAR-p[0])/(q[0]-p[0])
+        return [(COLLAR, p[1]+t*(q[1]-p[1])), q]
+    return [q]
+
+
+def subdivide(crown, p, q, h, bead_h):
+    """Split at collar, bound material distance/angular step, then adapt to
+    calibrated XYZ/A midpoint interpolation error. Not a collision proof."""
+    for end in split_collar(p, q):
+        length = surface_length(crown.model, p, end, bead_h)
+        n = max(1, math.ceil(length/2), math.ceil(abs(end[1]-p[1])/3))
+        if n > MAX_MOVES:
+            raise ValueError("segment subdivision budget exceeded")
+        x, a = p
+        last = p
+        for i in range(1, n+1):
+            next_ = (x+(end[0]-x)*i/n, a+(end[1]-a)*i/n)
+            yield from _refine(crown, last, next_, h, bead_h, 0)
+            last = next_
+        p = end
+
+
+def _refine(crown, p, q, h, bead_h, depth):
+    midpoint = tuple((a+b)/2 for a,b in zip(p,q))
+    v0, v1, vm = crown.point(*p,h), crown.point(*q,h), crown.point(*midpoint,h)
+    error = np.abs(vm-(v0+v1)/2)
+    if np.max(error[:3]) > .02 or error[3] > .02:
+        if depth >= 12:
+            raise ValueError("cannot meet transform interpolation tolerance")
+        yield from _refine(crown,p,midpoint,h,bead_h,depth+1)
+        yield from _refine(crown,midpoint,q,h,bead_h,depth+1)
+    else:
+        yield v1, surface_length(crown.model,p,q,bead_h)
+
+
+def check_design(job, model, radius_tolerance):
+    tol = number(radius_tolerance,"radius tolerance",0,5)
+    stations = [job.start, job.end]
+    if job.start < COLLAR < job.end:
+        stations.append(COLLAR)
+    for s in stations:
+        design = job.r0+(job.r1-job.r0)*(s-job.start)/(job.end-job.start)
+        if abs(design-model.radius(s-COLLAR)) > tol:
+            raise ValueError("design surface and measured mandrel disagree; correct radius/taper or S offset")
+
+
+def compile_job(job, model, limits, radius_tolerance=1.0):
+    """Return commented G-code. All numeric limits are user declarations,
+    and no check here qualifies the actual machine/supports/homing."""
+    check_design(job, model, radius_tolerance)
+    crown = Crown(model)
+    # Conservative bound over entire mandrel rotation + planned thickness.
+    # Even this does not bound chuck, brackets or nozzle body collisions.
+    swept = max(
+        float(model.shaft_origin[2] + (model.center+t*model.direction)[0]*model.frame[2,0]
+              + np.linalg.norm((model.center+t*model.direction)[1:])
+              + model.radius(t)+job.layers*job.height)
+        for t in (-COLLAR,0,LENGTH-COLLAR)
+    )
+    if limits.safe_z < swept+1:
+        raise ValueError("clearance Z must exceed modeled swept envelope plus 1 mm")
+    from .toolpath_preview import fingerprint
+    lines = ["; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE",
+             f"; profile-sha256={fingerprint(model)}",
+             "; Every motion is commented out; no hardware commissioning or authorization.",
+             ";DRY G90", ";DRY M83"]
+    area = math.pi*(limits.filament/2)**2
+    # Rounded-rectangle bead section (width >= height).
+    bead_area = job.height*(job.width-job.height)+math.pi*(job.height/2)**2
+    prev = None
+    moves = 0
+
+    def emit(v, e, f, layer, kind):
+        nonlocal prev,moves
+        if not np.isfinite(v).all() or not math.isfinite(e+f) or f <= 0:
+            raise ValueError("nonfinite/invalid move")
+        for value,(lo,hi),name in zip(v,limits.axes,"XYZA"):
+            if not lo <= value <= hi:
+                raise ValueError(f"{name} endpoint {value:.5f} outside declared limits")
+        moves += 1
+        if moves > MAX_MOVES:
+            raise ValueError("move budget exceeded")
+        lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",v))
+                     +f" E{e:.7f} F{f:.6f} ; layer={layer} kind={kind}")
+        prev = v.copy()
+
+    def travel(v,layer):
+        # Travel segments have either XYZ-only or A-only motion, never
+        # simultaneously at low height. No guessed G-code start macros.
+        if prev is None:
+            emit(v,0,60*limits.xyz_speed,layer,"start")
+            return
+        xyz = float(np.linalg.norm(v[:3]-prev[:3]))
+        da = abs(v[3]-prev[3])
+        if xyz < 1e-8 and da < 1e-8:
+            return
+        if xyz > 1e-8 and da > 1e-8:
+            raise ValueError("internal error: mixed travel")
+        f = 60*(limits.a_speed if da > 1e-8 else
+                 limits.z_speed if abs(v[2]-prev[2]) > 1e-8 else limits.xyz_speed)
+        emit(v,0,f,layer,"travel")
+
+    printed_path = False
+    for layer in range(1, job.layers+1):
+        nozzle_h = layer*job.height
+        bead_h = (layer-.5)*job.height
+        for path in job.paths:
+            # Shift the whole path, never individual points: preserve
+            # winding, choose nearest equivalent start for travel only.
+            initial = crown.point(*path[0],nozzle_h)
+            reference = prev[3] if prev is not None else limits.initial_a
+            shift = 360*round((reference-initial[3])/360)
+            path = [(s,a+shift) for s,a in path]
+            start = crown.point(*path[0],nozzle_h)
+            if prev is None:
+                v = start.copy(); v[2] = limits.safe_z; v[3] = limits.initial_a
+                travel(v,layer)
+            else:
+                if limits.retract:
+                    emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
+                v = prev.copy(); v[2] = limits.safe_z
+                travel(v,layer)
+            v = prev.copy(); v[3] = start[3]
+            travel(v,layer)
+            v = start.copy(); v[2] = limits.safe_z
+            travel(v,layer); travel(start,layer)
+            if limits.retract and printed_path:
+                emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
+            for p,q in zip(path,path[1:]):
+                for target,length in subdivide(crown,p,q,nozzle_h,bead_h):
+                    if length <= 1e-10:
+                        continue
+                    xyz = float(np.linalg.norm(target[:3]-prev[:3]))
+                    da = abs(target[3]-prev[3])
+                    dz = abs(target[2]-prev[2])
+                    seconds = max(length/job.speed,xyz/limits.xyz_speed,da/limits.a_speed,dz/limits.z_speed)
+                    # Candidate stock-Klipper timing only; pure rotary
+                    # extrusion/lookahead/PA are intentionally unqualified.
+                    distance = xyz if xyz > 1e-8 else da
+                    if distance <= 1e-8:
+                        raise ValueError("material segment maps to no machine motion")
+                    emit(target,length*bead_area/area,60*distance/seconds,layer,"print")
+            printed_path = True
+    v = prev.copy(); v[2] = limits.safe_z
+    if limits.retract:
+        emit(prev,-limits.retract,60*limits.retract_speed,job.layers,"retract")
+    travel(v,job.layers)
+    lines.append("; END DRY RUN")
+    return "\n".join(lines)+"\n"

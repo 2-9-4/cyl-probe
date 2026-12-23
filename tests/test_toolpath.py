@@ -1,0 +1,124 @@
+import json
+import math
+from pathlib import Path
+import numpy as np
+import pytest
+from cyl_probe.geometry import Model, COLLAR
+from cyl_probe.fixtures import synthetic
+from cyl_probe.toolpath import (
+    Crown, job_from_dict, model_from_profile, limits_from_dict,
+    compile_job, check_design,
+)
+from cyl_probe.toolpath_preview import parse_gcode, preview_data, render_html
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def example_limits():
+    return json.loads((EXAMPLES/"rotary-limits.synthetic.json").read_text())
+
+
+def concentric():
+    return Model(115,np.array([150.,75,0,0,0,0,0,0,0,60,math.tan(math.radians(5))]))
+
+
+def document(paths=None, layers=2):
+    return {"schema":"cylpath-v1",
+            "surface":{"s_start_mm":15,"s_end_mm":215,"radius_start_mm":60,
+                       "radius_end_mm":60-200*math.tan(math.radians(5))},
+            "print":{"layers":layers,"layer_height_mm":.2,"bead_width_mm":.44,"print_speed_mm_s":20},
+            "paths":paths or [[[30,0],[30,360]]]}
+
+
+def compiled(doc=None, model=None, limits=None):
+    model = model or concentric()
+    return compile_job(job_from_dict(doc or document()),model,
+                       limits_from_dict(limits or example_limits())),model
+
+
+def test_crown_and_inverse_concentric():
+    m = concentric()
+    c = Crown(m)
+    for phi in [-10,0,90,359,361,720]:
+        v = c.point(115,phi,.2)
+        assert v[3] == pytest.approx(phi)
+        assert v[0] == pytest.approx(215)
+        assert v[1] == pytest.approx(150)
+        assert v[2] == pytest.approx(75+m.radius(100)+.2)
+
+
+def test_crown_maximizes_ring_height_and_preserves_material_station():
+    m,_ = synthetic()
+    c = Crown(m)
+    for s in (2,15,80,195):
+        for phi in (-20,0,90,180,359,361,720):
+            v = c.point(s,phi,.4)
+            t = s-COLLAR
+            # Direct brute comparison at same motor angle, changing material
+            # angle on either side, independent of analytic crown solution.
+            for dphi in [-2,-.1,.1,2]:
+                z = m.point(t,phi+dphi,v[3])[2]
+                # m.point omits h; compare using direct material ring radius.
+                z0 = m.point(t,phi,v[3])[2]
+                assert z <= z0+1e-9
+            inverse = c.material([v])[0]
+            assert inverse[0] == pytest.approx(s)
+            assert math.hypot(*inverse[1:]) == pytest.approx(m.radius(t)+.4)
+            assert math.sin(math.atan2(inverse[1],inverse[2])-math.radians(phi)) == pytest.approx(0,abs=1e-10)
+
+
+def test_multi_layer_ring_volume_and_winding():
+    text, model = compiled()
+    records = parse_gcode(text,model)
+    assert not any(line.startswith(("G","M")) for line in text.splitlines())
+    bead_area = .2*(.44-.2)+math.pi*.1**2
+    previous = records[0]
+    for layer in (1,2):
+        records_print = [r for r in records if r.layer==layer and r.kind=="print"]
+        expected_r = model.radius(15)+layer*.2
+        assert max(abs(r.axes[2]-75-expected_r) for r in records_print) < 1e-5
+        rotation = sum(b.axes[3]-a.axes[3] for a,b in zip(records,records[1:]) if b.kind=="print" and b.layer==layer)
+        assert rotation == pytest.approx(360)
+        expected = 2*math.pi*(model.radius(15)+(layer-.5)*.2)*bead_area/(math.pi*.875**2)
+        assert sum(r.extrusion for r in records_print) == pytest.approx(expected,abs=1e-4)
+    for r in records:
+        if r.kind=="travel" and r.axes[3]!=previous.axes[3]:
+            assert r.axes[2]==previous.axes[2]==170
+        previous=r
+    data = preview_data(text,model)
+    assert data["summary"]["layers"]==2
+    assert data["summary"]["filament_mm"]>0
+    assert "Reconstructed from emitted physical XYZA/E" in render_html(text,model)
+
+
+def test_seam_never_reverses_full_turn():
+    text,m = compiled(document([[[30,359],[30,361]],[[45,1],[45,-1]]],1))
+    records = parse_gcode(text,m)
+    for a,b in zip(records,records[1:]):
+        if b.kind=="print":
+            assert abs(b.axes[3]-a.axes[3]) <= 3
+
+
+def test_profile_mismatch_limits_and_unsafe_records():
+    text,m=compiled()
+    with pytest.raises(ValueError,match="calibration mismatch"):
+        parse_gcode(text,synthetic()[0])
+    with pytest.raises(ValueError,match="unrecognized"):
+        parse_gcode(text.replace(";DRY G1","G1",1),m)
+    bad=example_limits();bad["safe_z_mm"]=130
+    with pytest.raises(ValueError,match="clearance"):
+        compiled(limits=bad)
+    bad=example_limits();bad["a"]=[-10,10]
+    with pytest.raises(ValueError,match="A endpoint"):
+        compiled(limits=bad)
+    bad_doc=document();bad_doc["surface"]["radius_end_mm"]=53
+    with pytest.raises(ValueError,match="design surface"):
+        compiled(bad_doc)
+    bad_doc=document();bad_doc["paths"][0][0][0]=500
+    with pytest.raises(ValueError,match="range"):
+        job_from_dict(bad_doc)
+    bad_doc=document();bad_doc["print"]["layers"]=2.5
+    with pytest.raises(ValueError,match="integral"):
+        job_from_dict(bad_doc)
+    with pytest.raises(ValueError,match="diagnostic calibration"):
+        model_from_profile({"status":"rejected","schema_version":1})
