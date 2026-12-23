@@ -220,7 +220,12 @@ def print_options(job, limits, options):
     layers = value("layers",1,32,job.layers)
     if layers != int(layers):
         raise ValueError("layers must be integral")
-    job = replace(job,layers=int(layers),speed=value("surface_speed",.1,300,job.speed))
+    height = value("layer_height",.05,1,job.height)
+    width = value("bead_width",height,3,job.width)
+    if width < height:
+        raise ValueError("bead width must be at least the layer height")
+    job = replace(job,layers=int(layers),height=height,width=width,
+                  speed=value("surface_speed",.1,300,job.speed))
     limits = replace(limits,xyz_speed=value("xy_speed",.1,600,limits.xyz_speed),
                      z_speed=value("z_speed",.1,30,limits.z_speed),
                      a_speed=value("a_speed",.1,600,limits.a_speed))
