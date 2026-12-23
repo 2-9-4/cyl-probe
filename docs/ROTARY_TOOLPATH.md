@@ -113,11 +113,10 @@ Validate supports, nozzle/toolhead geometry, residual runout and bead
 buildup before physical motion. Travel still raises Z before rotation or
 XY translation and keeps A and XY repositioning separate.
 
-The web service accepts cylinder paths up to 8 MiB and compiled jobs
-up to 300,000 move records. It compresses the HTML when the browser
-accepts gzip and preserves all move records for inspection and download.
-If a job exceeds the web move budget, the CLI compiler retains its
-separate one-million-move budget.
+The web service accepts cylinder paths up to 8 MiB and no longer imposes a
+compiled move-count cap. It compresses the HTML when the browser accepts gzip
+and preserves all move records for inspection and download. Very large jobs
+can still take substantial time and memory to compile and preview on the Pi.
 
 The service watches for a completed buffered scan or a saved CSV selected
 with `CYL_SCAN_LOAD FILE=/path/to/scan.csv`. An accepted fit

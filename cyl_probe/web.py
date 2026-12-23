@@ -23,7 +23,6 @@ from .toolpath_preview import fingerprint, html_from_data, preview_data
 from .web_page import PAGE
 
 MAX_UPLOAD = 8 * 1024 * 1024
-MAX_WEB_MOVES = 300_000
 MAX_JOB_CACHE = 48 * 1024 * 1024
 MOONRAKER = "http://127.0.0.1:7125"
 
@@ -160,7 +159,7 @@ class PreviewServer(ThreadingHTTPServer):
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
-            gcode = compile_job(job,model,limits,move_limit=MAX_WEB_MOVES,process=process)
+            gcode = compile_job(job,model,limits,process=process)
             data = preview_data(gcode,model)
             summary = data["summary"]
             preview = gzip.compress(html_from_data(data).encode(),compresslevel=1)

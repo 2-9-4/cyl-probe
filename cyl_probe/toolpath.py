@@ -12,7 +12,6 @@ from .geometry import COLLAR, LENGTH, Model, unit
 
 SCHEMA = "cylpath-v1"
 MAX_POINTS = 500_000
-MAX_MOVES = 1_000_000
 # Five-point integration on the smooth side of each collar transition.
 NODES, WEIGHTS = np.polynomial.legendre.leggauss(5)
 
@@ -233,8 +232,6 @@ def subdivide(crown, p, q, h, bead_h, start=None):
     for end in split_collar(p, q):
         length = surface_length(crown.model, p, end, bead_h)
         n = max(1, math.ceil(length/2), math.ceil(abs(end[1]-p[1])/3))
-        if n > MAX_MOVES:
-            raise ValueError("segment subdivision budget exceeded")
         x, a = p
         last = p
         for i in range(1, n+1):
@@ -297,8 +294,7 @@ def fit_design_placement(job, model, radius_tolerance=1.):
                    paths=tuple(tuple((s+offset,a) for s,a in path) for path in job.paths))
 
 
-def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVES,
-                process=Process()):
+def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
@@ -324,18 +320,14 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
     # Rounded-rectangle bead section (width >= height).
     bead_area = (job.height*(job.width-job.height)+math.pi*(job.height/2)**2)*process.flow
     prev = None
-    moves = 0
 
     def emit(v, e, f, layer, kind):
-        nonlocal prev,moves
+        nonlocal prev
         if not np.isfinite(v).all() or not math.isfinite(e+f) or f <= 0:
             raise ValueError("nonfinite/invalid move")
         for value,(lo,hi),name in zip(v,limits.axes,"XYZA"):
             if not lo <= value <= hi:
                 raise ValueError(f"{name} endpoint {value:.5f} outside declared limits")
-        moves += 1
-        if moves > move_limit:
-            raise ValueError(f"move budget exceeded ({move_limit:,} records)")
         lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",v))
                      +f" E{e:.7f} F{f:.6f} ; layer={layer} kind={kind}")
         prev = v.copy()

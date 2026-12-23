@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass
 import numpy as np
-from .toolpath import Crown, MAX_MOVES
+from .toolpath import Crown
 
 HEADER = "; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE"
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
@@ -80,8 +80,6 @@ def parse_gcode(text, model):
             if (kind in ("print","travel")) != moving:
                 raise ValueError("motion marker and position disagree")
         records.append(Record(v,e,f,l,kind))
-        if len(records) > MAX_MOVES:
-            raise ValueError("preview move budget exceeded")
     if next_layer is not None:
         raise ValueError("cooling command has no following move")
     if not records or not any(r.kind=="print" for r in records):
