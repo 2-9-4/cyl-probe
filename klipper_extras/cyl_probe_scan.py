@@ -285,9 +285,12 @@ class CylProbeScan:
         gcmd.respond_info("Runtime settings only; copy to cfg to persist:\n"+"\n".join(lines))
 
     def get_status(self,eventtime):
+        completed = ({"rows":self.rows,"seed":self.center,
+                      "axial_direction":self.axial_direction}
+                     if self.points and self.index == len(self.points) else None)
         return dict(self.settings,armed=self.armed,
                     cold_probe_active=self.cold_probe_active,
-                    points=len(self.points),index=self.index)
+                    points=len(self.points),index=self.index,completed_scan=completed)
 
     def _install_guards(self):
         # Wrap only existing commands after all config objects are initialized.
@@ -776,7 +779,7 @@ class CylProbeScan:
                 for key in ("shaft_origin_mm","transition_center_a0_mm",
                             "shaft_direction","mandrel_direction_a0"):
                     report[key][0]*=-1.
-                report["fixed_x_mm"]*=-1.
+                report["shaft_reference_x_mm"]*=-1.
                 report["axial_direction"]=-1
                 report.pop("parameters",None)
             else:

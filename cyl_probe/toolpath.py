@@ -96,7 +96,8 @@ def model_from_profile(profile):
     axial_direction = profile.get("axial_direction", 1)
     if type(axial_direction) is not int or axial_direction not in (-1, 1):
         raise ValueError("invalid calibration axial direction")
-    model = Model(number(profile["fixed_x_mm"], "fixed X"), p, axial_direction)
+    reference_x = profile.get("shaft_reference_x_mm", profile.get("fixed_x_mm"))
+    model = Model(number(reference_x, "shaft reference X"), p, axial_direction)
     if p[9] <= 0 or p[10] < 0 or model.radius(LENGTH-COLLAR) <= 0:
         raise ValueError("invalid fitted radius/taper")
     if np.max(np.abs(p[2:4])) > .2 or np.max(np.abs(p[7:9])) > .15:
@@ -244,7 +245,7 @@ def check_design(job, model, radius_tolerance):
             raise ValueError("design surface and measured mandrel disagree; correct radius/taper or S offset")
 
 
-def compile_job(job, model, limits, radius_tolerance=1.0):
+def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVES):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
@@ -278,7 +279,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0):
             if not lo <= value <= hi:
                 raise ValueError(f"{name} endpoint {value:.5f} outside declared limits")
         moves += 1
-        if moves > MAX_MOVES:
+        if moves > move_limit:
             raise ValueError("move budget exceeded")
         lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",v))
                      +f" E{e:.7f} F{f:.6f} ; layer={layer} kind={kind}")

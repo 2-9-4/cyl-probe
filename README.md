@@ -59,3 +59,9 @@ explicit limits, then inspect the reconstructed material/machine G-code
 paths in a standalone HTML viewer. Supports repeated radial layers,
 unwrapped winding and skew/eccentricity-aware crown mapping.
 **The generated G-code is fully commented out; printing is not enabled.**
+
+## Pi-hosted toolpath preview
+
+The [preview service](docs/ROTARY_TOOLPATH.md#pi-hosted-preview) accepts a
+`.cylpath.json` file and uses the latest accepted completed scan. Inspect
+the preview, then download the commented G-code or upload it to Moonraker.

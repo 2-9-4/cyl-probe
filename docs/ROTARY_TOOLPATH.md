@@ -56,6 +56,37 @@ its fit parameters in the canonical +X frame and records the mapping
 back to physical machine X and A. Use physical machine coordinates and
 angles in the limits JSON. The console `CYL_FIT` report is for inspection.
 
+## Pi-hosted preview
+
+The preview service runs on Pi loopback port 8086. Open an SSH tunnel
+from your workstation, then visit `http://127.0.0.1:8086` in your browser.
+
+```sh
+ssh -N -L 127.0.0.1:8086:127.0.0.1:8086 voron
+```
+
+Choose a LineStudio `.cylpath.json` and select **Build preview**. Inspect
+the path and select **Download G-code** or **Upload dry-run G-code to
+printer**. Upload stores the fully commented output in Moonraker under
+`cyl-probe-dry-runs/`. The service does not submit a print command.
+
+The service watches for a completed buffered scan. An accepted fit
+becomes the active profile and is saved at
+`~/cyl-probe-data/active-profile.json`. A pending or rejected scan leaves
+the last accepted profile available. The page reports the profile source,
+point count, fit RMS and measured transition. Preview and upload use the
+same fit. If it changes between those actions, build the preview again.
+
+The user service unit in `deploy/cyl-probe-web.service` expects the repo
+at `~/cyl-probe`, the existing Klipper Python 3 environment with NumPy and
+SciPy, and a private diagnostic limits JSON at
+`~/cyl-probe-data/web-limits.json`. Start it with
+`systemctl --user enable --now cyl-probe-web.service` after linking the
+unit in `~/.config/systemd/user/` and reloading the user manager. Enable
+user lingering to start the service at boot. The unit and service need
+no printer config changes. Keep the service on loopback and use SSH for
+remote browser access.
+
 ## Wire contract
 
 A JSON object with `schema: "cylpath-v1"`, `surface` (s_start_mm,

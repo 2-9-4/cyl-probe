@@ -190,13 +190,14 @@ def test_cyl_fit_reflects_negative_x_axis_and_angle(monkeypatch):
                      "transition_center_a0_mm":[-228.,25.,107.],
                      "shaft_direction":[1.,0.,0.],
                      "mandrel_direction_a0":[1.,0.,0.],
-                     "fixed_x_mm":-220.,"parameters":[1.]}
+                     "shaft_reference_x_mm":-220.,"parameters":[1.]}
     monkeypatch.setattr(calibration,"fit",fake_fit)
     cmd=FakeCommand()
     s.fit_scan(cmd)
     np.testing.assert_allclose(seen["rows"][0],(-10.,20.,30.,-90.))
     np.testing.assert_allclose(seen["seed"],(-220.,25.,107.))
     assert '"shaft_origin_mm": [\n    220.0' in cmd.messages[0]
+    assert '"shaft_reference_x_mm": 220.0' in cmd.messages[0]
     assert '"axial_direction": -1' in cmd.messages[0]
     assert '"parameters"' not in cmd.messages[0]
 

@@ -30,7 +30,7 @@ def rotate_local(p, a):
 
 @dataclass(frozen=True)
 class Model:
-    """x fixed at seed plane; p=[y,z,yaw,pitch, t,b,n, tilt_b,tilt_n,R,k]."""
+    """Shaft reference X and p=[y,z,yaw,pitch,t,b,n,tilt_b,tilt_n,R,k]."""
     x: float
     p: np.ndarray
     axial_direction: int = 1
@@ -87,7 +87,7 @@ class Model:
             radius_mm=float(self.p[9]),
             taper_deg=float(np.rad2deg(np.arctan(self.p[10]))),
             nominal_small_end_radius_mm=float(self.radius(LENGTH-COLLAR)),
-            parameters=self.p.tolist(), fixed_x_mm=float(self.x),
+            parameters=self.p.tolist(), shaft_reference_x_mm=float(self.x),
         )
 
 

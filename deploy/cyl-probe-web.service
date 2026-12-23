@@ -1,0 +1,15 @@
+[Unit]
+Description=Cylinder toolpath preview and dry-run upload
+
+[Service]
+WorkingDirectory=%h/cyl-probe
+ExecStart=%h/klippy-env-py3/bin/python -m cyl_probe.web --port 8086 --profile %h/cyl-probe-data/active-profile.json --limits %h/cyl-probe-data/web-limits.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

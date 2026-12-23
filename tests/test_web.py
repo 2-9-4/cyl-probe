@@ -1,0 +1,64 @@
+import json
+from pathlib import Path
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from cyl_probe.fixtures import synthetic
+from cyl_probe.toolpath import limits_from_dict, read_object
+from cyl_probe.web import PreviewServer, Profiles
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+class FakeMoonraker:
+    def __init__(self):
+        _,points = synthetic()
+        self.scan = {"rows":points.tolist(),"seed":[115,150,75],"axial_direction":1}
+        self.uploaded = []
+
+    def completed_scan(self):
+        return self.scan
+
+    def upload(self, filename, gcode):
+        self.uploaded.append((filename,gcode))
+        return "cyl-probe-dry-runs/" + filename
+
+
+def test_preview_and_upload_with_latest_scan(tmp_path):
+    moonraker = FakeMoonraker()
+    saved_path = tmp_path/"profile.json"
+    profiles = Profiles(saved_path,moonraker)
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    with PreviewServer(0,profiles,limits) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            job = (EXAMPLES/"grid.cylpath.json").read_bytes()
+            headers = {"Origin":base,"X-Job-Name":"grid.cylpath.json"}
+            with pytest.raises(HTTPError,match="403"):
+                urlopen(Request(base+"/api/compile",data=job))
+            with urlopen(Request(base+"/api/compile",data=job,headers=headers)) as response:
+                result = json.load(response)
+            assert result["profile"]["points"] == 252
+            assert saved_path.is_file()
+            assert not moonraker.uploaded
+            job_url = base+"/jobs/"+result["job"]
+            with urlopen(job_url+"/preview") as response:
+                assert b"Reconstructed from emitted physical XYZA/E" in response.read()
+            with urlopen(job_url+"/download") as response:
+                gcode = response.read()
+            assert all(line.startswith(b";") for line in gcode.splitlines())
+            with urlopen(Request(job_url+"/upload",data=b"",headers=headers)) as response:
+                assert json.load(response)["path"].startswith("cyl-probe-dry-runs/grid-")
+            assert moonraker.uploaded[0][1] == gcode
+        finally:
+            server.shutdown()
+            thread.join()
+    moonraker.scan = dict(moonraker.scan,rows=moonraker.scan["rows"][:60])
+    profiles.refresh()
+    assert profiles.current()[1].startswith("Latest scan was rejected")
+    assert Profiles(saved_path,moonraker).current()[0]["sample_count"] == 252

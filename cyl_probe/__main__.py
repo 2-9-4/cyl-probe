@@ -3,7 +3,7 @@ import csv
 import json
 from pathlib import Path
 import numpy as np
-from .calibration import fit
+from .calibration import fit_machine
 from .fixtures import plan, synthetic
 
 HEADER = ["x","y","z","a"]
@@ -86,13 +86,8 @@ def main():
             write_csv(args.output,plan(args.seed_center),["x","y","predicted_z","a"])
             print("Nominal dry plan only; NOT safe motion coordinates.")
         else:
-            points = read_csv(args.csv)
-            seed = np.array(args.seed_center)
-            # Store canonical fit parameters and the mapping back to machine XYZA.
-            points[:, [0, 3]] *= args.axial_direction
-            seed[0] *= args.axial_direction
-            _,report = fit(points,seed,args.max_rms,args.max_error)
-            report["axial_direction"] = args.axial_direction
+            report = fit_machine(read_csv(args.csv),args.seed_center,args.axial_direction,
+                                 args.max_rms,args.max_error)
             payload = json.dumps(report,indent=2,allow_nan=False)
             print(payload)
             if report["status"] == "rejected":

@@ -13,9 +13,10 @@ def test_recover(concentric):
     assert report["rms_mm"] < .02
     assert abs(model.p[9]-truth.p[9]) < .06
     assert abs(model.p[10]-truth.p[10]) < .001
-    assert np.linalg.norm(model.shaft_origin-truth.shaft_origin) < .1
+    shaft_reference = truth.shaft_origin + truth.p[4]*truth.frame[:,0]
+    assert np.linalg.norm(model.shaft_origin-shaft_reference) < .1
     assert np.linalg.norm(model.frame[:,0]-truth.frame[:,0]) < .002
-    assert np.linalg.norm(model.center-truth.center) < .4
+    assert np.linalg.norm(model.center[1:]-truth.center[1:]) < .4
     assert np.linalg.norm(model.direction-truth.direction) < .002
 
 
@@ -23,7 +24,19 @@ def test_noise_free():
     truth,points = synthetic(noise=0)
     model,report = fit(points,[115,150,75])
     assert report["status"] == "diagnostic_only", report
-    np.testing.assert_allclose(model.p,truth.p,atol=1e-5)
+    np.testing.assert_allclose(model.point(45,32,165),truth.point(45,32,165),atol=1e-5)
+    np.testing.assert_allclose(model.residuals(points),0,atol=1e-8)
+
+
+def test_transition_recovery_with_uncertain_seed_x():
+    truth,points = synthetic(noise=0)
+    _,reference = fit(points,[115,150,75])
+    for seed_x in (65,165):
+        _,report = fit(points,[seed_x,150,75])
+        assert report["status"] == "diagnostic_only"
+        np.testing.assert_allclose(report["transition_center_a0_mm"],
+                                   reference["transition_center_a0_mm"],atol=1e-5)
+        assert abs(report["shaft_reference_x_mm"]-seed_x)>20
 
 
 def test_reject_single_angle():

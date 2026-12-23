@@ -46,10 +46,15 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
     azimuth_coverage,per_angle_span=transverse_coverage(points,seed)
     if np.ptp(points[:,0]) < 100 or azimuth_coverage < 180 or per_angle_span < 5:
         raise ValueError("insufficient axial/transverse coverage")
-    x,y,z = seed
+    # The numerical reference follows the samples, independently of seed X.
+    x = float(np.min(points[:,0]))
+    axial_span = float(np.ptp(points[:,0]))
+    y,z = seed[1:]
     p0 = np.array([y,z,0,0,0,0,0,0,0,60,NOMINAL_TAPER])
-    lo = p0 + np.array([-20,-20,-.15,-.15,-12,-8,-8,-.08,-.08,-10,-.06])
-    hi = p0 + np.array([20,20,.15,.15,12,8,8,.08,.08,10,.06])
+    lo = p0 + np.array([-20,-20,-.15,-.15,-axial_span,-8,-8,-.08,-.08,-10,-.06])
+    hi = p0 + np.array([20,20,.15,.15,axial_span,8,8,.08,.08,10,.06])
+    # Initialize near the large end even when the seed is far away.
+    p0[4] = np.clip(seed[0]-x,2.,15.)
     scales = np.array([1,1,.01,.01,1,1,1,.01,.01,1,.01])
     def residual(p):
         return Model(x,p).residuals(points)
@@ -73,6 +78,13 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
         reasons.append("samples outside nominal mandrel extent")
     if rms > max_rms or maximum > max_error:
         reasons.append("residuals exceed thresholds")
+    # Shift the exported shaft origin to the projection of the measured
+    # transition onto the shaft. This preserves the model at every A.
+    origin = model.shaft_origin + model.p[4]*model.frame[:,0]
+    params = model.p.copy()
+    params[:2] = origin[1:]
+    params[4] = 0.
+    model = Model(float(origin[0]),params)
     report = dict(schema_version=1, status="rejected" if reasons else "diagnostic_only",
                   reasons=reasons, sample_count=len(points), rms_mm=rms,
                   max_abs_mm=maximum, rank=rank, condition=condition,
@@ -81,3 +93,14 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
                   collar_samples=int(np.sum(t<0)), taper_samples=int(np.sum(t>=0)),
                   **model.describe())
     return model, report
+
+
+def fit_machine(points, seed_center, axial_direction, max_rms=.10, max_error=.30):
+    """Fit physical XYZA and return a compiler-compatible canonical profile."""
+    if axial_direction not in (-1,1):
+        raise ValueError("axial_direction must be -1 or 1")
+    canonical = np.asarray(points,dtype=float) * [axial_direction,1,1,axial_direction]
+    seed = np.asarray(seed_center,dtype=float) * [axial_direction,1,1]
+    _,profile = fit(canonical,seed,max_rms,max_error)
+    profile["axial_direction"] = axial_direction
+    return profile
