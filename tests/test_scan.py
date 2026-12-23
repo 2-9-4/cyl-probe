@@ -47,10 +47,10 @@ def test_plan_matches_offline():
 def test_plan_supports_negative_x_axis():
     forward=list(nominal_plan((235,25,107),1))
     reverse=list(nominal_plan((235,25,107),-1))
-    assert reverse[0][0] == pytest.approx(245.)
-    assert reverse[8][0] == pytest.approx(240.)
-    assert reverse[16][0] == pytest.approx(235.)
-    assert reverse[24][0] == pytest.approx(230.)
+    assert reverse[0][0] == pytest.approx(247.5)
+    assert reverse[8][0] == pytest.approx(245.)
+    assert reverse[16][0] == pytest.approx(240.)
+    assert reverse[24][0] == pytest.approx(235.)
     assert all(p[1:] == q[1:] for p,q in zip(forward,reverse))
     with pytest.raises(ValueError,match="-1 or 1"):
         list(nominal_plan((235,25,107),0))
@@ -59,12 +59,12 @@ def test_plan_supports_negative_x_axis():
 def test_plan_accepts_other_cylinder_shapes():
     points=list(nominal_plan((20,30,80),-1,radius=40,collar_length=20,
                              taper_length=100,taper_angle=10))
-    assert len(points)==224
-    # First two stations sample the collar at 2/3 and 1/3 of its length.
-    assert points[0][0]==pytest.approx(20+40/3)
-    assert points[7][0]==pytest.approx(20+20/3)
-    assert points[17][0]==pytest.approx(20)
-    assert points[17][2]==pytest.approx(120.)
+    assert len(points)==252
+    # The added outer collar station is followed by the previous stations.
+    assert points[0][0]==pytest.approx(20+50/3)
+    assert points[7][0]==pytest.approx(20+40/3)
+    assert points[21][0]==pytest.approx(20)
+    assert points[24][2]==pytest.approx(120.)
     with pytest.raises(ValueError,match="cylinder shape"):
         list(nominal_plan((0,0,0),radius=20,taper_length=200,taper_angle=10))
 
@@ -73,6 +73,7 @@ def scan_fixture():
     s=object.__new__(CylProbeScan)
     s.xmin,s.xmax,s.ymin,s.ymax=0,350,0,350
     s.clearance,s.floor,s.window,s.max_travel=140,90,2,50
+    s.approach_clearance=5
     return s,SimpleNamespace(z_min_position=-2),dict(
         axis_minimum=(0,0,-2),axis_maximum=(350,350,350))
 
@@ -86,6 +87,15 @@ def test_bounds():
             s._bounds(point,1,h,st)
     with pytest.raises(ValueError,match="maximum"):
         s._bounds((115,150,100,0),1,h,st,160)
+
+
+def test_conformal_approach_stays_above_window_and_below_clearance():
+    s,_,_=scan_fixture()
+    point=(115,150,100,0)
+    approach=s._approach_z(point,-.5)
+    assert approach==pytest.approx(106.5)
+    assert approach-(point[2]-.5+s.window)==pytest.approx(5.)
+    assert s._approach_z((115,150,137,0),-.5)==s.clearance
 
 
 def test_invalidate():
@@ -231,7 +241,7 @@ def measurement_fixture(monkeypatch,fail=False):
     s._state=lambda th,idx,require_clear=True:(th.get_position(),st)
     def probe(p,helper,cmd,lower):
         assert lower==129
-        assert th.p[2]==140
+        assert th.p[2]==138
         assert th.p[3]==12  # E untouched
         th.p[2]=131
         if fail: raise RuntimeError("no trigger")
@@ -249,6 +259,7 @@ def test_staged_move_order(monkeypatch):
         ((None,None,140),3),
         ((None,None,None,None,90),15),
         ((115,150,None),15),
+        ((None,None,138),3),
         ((None,None,140),3)]
     assert th.p==[115,150,140,12,90]
 
@@ -259,7 +270,7 @@ def test_probe_failure_stops_batch(monkeypatch):
         s.run(FakeCommand(COUNT=2,CONFIRM=1))
     assert not s.armed
     assert s.index==0 and not s.rows
-    assert len(th.moves)==3  # no retract, no second point
+    assert len(th.moves)==4  # no retract, no second point
     assert th.p[2]==131
 
 
@@ -302,7 +313,7 @@ def test_manual_point_no_xy_a(monkeypatch):
     s.test_passed=False
     s.test_point(FakeCommand(EXPECTED_Z=130))
     assert s.test_passed
-    assert th.moves==[((None,None,140),3)]
+    assert th.moves==[((None,None,138),3),((None,None,140),3)]
     assert th.p==[110,145,140,12,0]
 
 
@@ -381,7 +392,7 @@ def test_unset_and_runtime_update():
         TRANSITION_X=115,SHAFT_Y=150,SHAFT_Z=75,X_MIN=90,X_MAX=320,
         Y_MIN=110,Y_MAX=190,CLEARANCE_Z=145,SAFE_MIN_Z=100,MAX_PROBE_TRAVEL=45))
     s._validate_settings(s.settings,complete=True)
-    assert len(s.points)==224 and s.cold_probe
+    assert len(s.points)==252 and s.cold_probe
     old=dict(s.settings)
     with pytest.raises(RuntimeError,match="must be less"):
         s.configure(SetupCommand(X_MIN=400))
@@ -475,10 +486,12 @@ def test_dry_run_reports_extremes_without_moving():
     cmd=FakeCommand()
     s.dry_run(cmd)
     report=cmd.messages[-1]
-    assert "NO MOTION; 224 points" in report
+    assert "NO MOTION; 252 points" in report
     assert "X_MIN: X20.000" in report
-    assert "X_MAX: X230.000" in report
+    assert "X_MAX: X232.500" in report
     assert "LOW_TRIGGER_END" in report and "rawZ=141.808" in report
+    assert "Per-point conformal approach Z range" in report
+    assert "from approach 9.000" in report
     assert "Dry bounds: PASS" in report
 
 
@@ -496,4 +509,4 @@ def test_dry_run_identifies_out_of_travel_points():
         get_reactor=lambda:SimpleNamespace(monotonic=lambda:0.))
     cmd=FakeCommand()
     s.dry_run(cmd)
-    assert "24 points outside machine XYZ limits" in cmd.messages[-1]
+    assert "28 points outside machine XYZ limits" in cmd.messages[-1]

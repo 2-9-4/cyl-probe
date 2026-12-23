@@ -46,7 +46,10 @@ def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
             or not (0 < taper_angle < 45)
             or radius-math.tan(math.radians(taper_angle))*taper_length <= 0):
         raise ValueError("Invalid cylinder shape parameters")
-    stations=(-2.*collar_length/3.,-collar_length/3.,0.) + tuple(
+    # Add an outer collar station so measured data can confirm the constant-
+    # radius region even when the fitted transition differs from its seed.
+    stations=(-5.*collar_length/6.,-2.*collar_length/3.,
+              -collar_length/3.,0.) + tuple(
         f*taper_length for f in TAPER_STATION_FRACTIONS[1:])
     for a in ANGLES:
         for t in stations:
@@ -124,6 +127,7 @@ class CylProbeScan:
         ("clearance_z","clearance",None,None,None),
         ("safe_min_z","floor",None,None,None),
         ("contact_window","window",2.,.01,5.),
+        ("probe_approach_clearance","approach_clearance",5.,.1,None),
         ("max_probe_travel","max_travel",None,.01,None),
         # Speeds are machine-specific operator settings. Klipper's own
         # stepper/kinematic limits remain authoritative; do not impose a
@@ -391,6 +395,12 @@ class CylProbeScan:
             raise ValueError("Point outside kinematic limits")
         return lo
 
+    def _approach_z(self,point,zoffset):
+        # Stay above the high end of the accepted contact window by the
+        # configured margin, unless ordinary clearance is already lower.
+        return min(self.clearance,
+                   point[2]+zoffset+self.window+self.approach_clearance)
+
     def _preflight(self):
         self._validate_settings(self.settings,complete=True)
         self._cold_check()
@@ -400,7 +410,8 @@ class CylProbeScan:
         th,probe,helper,idx,offset = self._objects()
         p,st = self._state(th,idx)
         for point in self.points:
-            self._bounds(point,offset,helper,st)
+            self._bounds(point,offset,helper,st,
+                         self._approach_z(point,offset))
         rotary = self.rotary
         if rotary is not None:
             if self.legacy_rotary and not (-.002 <= p[idx] <= 270.002):
@@ -447,20 +458,24 @@ class CylProbeScan:
             }
             endpoints=[(p,p[2]+zoff-self.window,p[2]+zoff+self.window)
                        for p in self.points]
+            approach_zs=[self._approach_z(p,zoff) for p in self.points]
             low=min(endpoints,key=lambda row:row[1])
             high=max(endpoints,key=lambda row:row[2])
             lines=["CYL_DRY_RUN: NO MOTION; %d points; angles 0..270 deg"%len(self.points),
                    "Configured clearance Z=%.3f; probe offset Z=%.3f; window=%.3f"%
                    (self.clearance,zoff,self.window),
+                   "Per-point conformal approach Z range=[%.3f, %.3f]; configured margin above accepted window=%.3f"%
+                   (min(approach_zs),max(approach_zs),self.approach_clearance),
                    "XY limits X[%.3f, %.3f] Y[%.3f, %.3f]; machine XYZ limits X[%.3f, %.3f] Y[%.3f, %.3f] Z[%.3f, %.3f]"%
                    (self.xmin,self.xmax,self.ymin,self.ymax,
                     amin[0],amax[0],amin[1],amax[1],amin[2],amax[2])]
             for name,p in extremes.items():
                 lines.append("%s: X%.3f Y%.3f Z%.3f A%.1f"%
                              ((name,*p)))
-            lines.append("LOW_TRIGGER_END: X%.3f Y%.3f expectedZ=%.3f A%.1f rawZ=%.3f; travel from clearance %.3f"%
+            lines.append("LOW_TRIGGER_END: X%.3f Y%.3f expectedZ=%.3f A%.1f rawZ=%.3f; travel from clearance %.3f, from approach %.3f"%
                          (low[0][0],low[0][1],low[0][2],low[0][3],low[1],
-                          self.clearance-low[1]))
+                          self.clearance-low[1],
+                          self._approach_z(low[0],zoff)-low[1]))
             lines.append("HIGH_TRIGGER_END: X%.3f Y%.3f expectedZ=%.3f A%.1f rawZ=%.3f"%
                          (high[0][0],high[0][1],high[0][2],high[0][3],high[2]))
             outside_config=0
@@ -479,8 +494,9 @@ class CylProbeScan:
                 issues.append("%d points outside machine XYZ limits"%outside_machine)
             if low[1]<self.floor:
                 issues.append("lowest raw probe endpoint is below SAFE_MIN_Z")
-            if self.clearance-low[1]>self.max_travel:
-                issues.append("probe travel exceeds MAX_PROBE_TRAVEL")
+            lowest_approach=self._approach_z(low[0],zoff)
+            if lowest_approach-low[1]>self.max_travel:
+                issues.append("probe travel from conformal approach exceeds MAX_PROBE_TRAVEL")
             if high[2]>=self.clearance:
                 issues.append("probe window reaches clearance Z")
             lines.append("Dry bounds: "+("PASS" if not issues else "REVIEW: "+"; ".join(sorted(set(issues)))))
@@ -582,7 +598,8 @@ class CylProbeScan:
         self._require_armed()
         th,probe,helper,idx,offset,p,st = self._preflight()
         x,y,expected,a = point
-        lo = self._bounds(point,offset,helper,st,p[2] if not move else None)
+        lo = self._bounds(point,offset,helper,st,
+                          self._approach_z(point,offset))
         # Explicitly single sample first-test mode, no automatic retries.
         cmd = self.gcode.create_gcode_command("CYL_BOUNDED_PROBE","",{
             "PROBE_SPEED":str(self.probe_speed),"SAMPLES":"1",
@@ -596,10 +613,16 @@ class CylProbeScan:
             self._require_armed()
             th.manual_move([x,y,None],self.xy_speed)
             th.wait_moves()
-        p,_ = self._state(th,idx)
+        p,_ = self._state(th,idx,False)
         self._require_armed()
         if max(abs(p[0]-x),abs(p[1]-y),abs(p[idx]-a)) > .002:
             raise ValueError("Unexpected XY/A before probe")
+        approach_z=self._approach_z(point,offset)
+        if p[2] > approach_z+.001:
+            th.manual_move([None,None,approach_z],self.z_speed)
+            th.wait_moves()
+            p,_ = self._state(th,idx,False)
+            self._require_armed()
         self._bounds(point,offset,helper,st,p[2])
         self._cold_check()
         self.cold_probe_active = self.cold_probe

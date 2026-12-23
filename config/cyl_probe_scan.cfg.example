@@ -25,6 +25,7 @@ taper_angle: 5
 # safe_min_z:
 # max_probe_travel:
 contact_window: 2
+probe_approach_clearance: 5
 xy_speed: 15
 z_speed: 3
 a_speed: 15
