@@ -225,12 +225,17 @@ def print_options(job, limits, options):
                      z_speed=value("z_speed",.1,30,limits.z_speed),
                      a_speed=value("a_speed",.1,600,limits.a_speed))
     first_fan = value("first_layer_fan",0,100)
+    optimize_order = options.get("optimize_order",False)
+    if type(optimize_order) is not bool:
+        raise ValueError("optimize_order must be true or false")
     process = Process(
         flow=value("flow_percent",1,200,100)/100,
         max_flow=value("max_flow",.01,100),
         first_layer_speed=value("first_layer_speed",.1,300),
         first_layer_fan=first_fan,
         fan=value("fan",0,100,0. if first_fan is not None else None),
+        optimize_order=optimize_order,
+        travel_margin=value("travel_margin",0,10),
     )
     return job,limits,process
 

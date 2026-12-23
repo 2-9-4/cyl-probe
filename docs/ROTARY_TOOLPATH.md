@@ -86,8 +86,24 @@ travel, and retract/prime. **Estimate with Klipper** runs offline lookahead
 with the installed planner and current reported machine limits. That
 estimate includes modeled acceleration, junctions and speed caps. Both
 estimates exclude heating and setup, and neither includes physical gap,
-flow or cooling validation. Adjusting job speeds preserves full
-clearance between distinct paths.
+flow or cooling validation.
+
+**Reorder and reverse strokes** chooses nearby endpoints using XY, A and
+Z travel time. It preserves each stroke and its layer while allowing a
+different direction and ordering of crossings. **Local clearance margin**
+uses the maximum modeled swept surface over each travel's X interval,
+plus the modeled layer buildup and the requested margin. Blank keeps
+the full-clearance travel policy. A zero margin removes extra lift above
+the modeled bound. Coincident XYZ/A endpoints connect without a lift or
+retraction when either optimization is enabled. The first and last
+positions keep the configured full clearance. The preview reports Z
+travel, lift count and greatest lift, and the Klipper estimate splits
+planned time by motion type.
+
+Local clearance only bounds the fitted mandrel and ideal radial layers.
+Validate supports, nozzle/toolhead geometry, residual runout and bead
+buildup before physical motion. Travel still raises Z before rotation or
+XY translation and keeps A and XY repositioning separate.
 
 The web service accepts cylinder paths up to 8 MiB and compiled jobs
 up to 300,000 move records. It compresses the HTML when the browser

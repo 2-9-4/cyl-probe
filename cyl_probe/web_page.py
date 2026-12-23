@@ -20,6 +20,7 @@ PAGE = """<!doctype html>
   input { max-width: 100%; font: inherit; }
   input[type=number] { width: 100%; padding: 7px 9px; border: 1px solid #a9bfcd; border-radius: 6px; }
   input[type=number]::placeholder { color: #647988; }
+  .check { display: flex; align-items: center; gap: 8px; }
   .metrics { display: flex; flex-wrap: wrap; gap: 14px 24px; margin: 0 0 14px; }
   .metrics div { min-width: 100px; }
   .metrics dt { color: #36566b; font-size: .86rem; }
@@ -64,6 +65,14 @@ PAGE = """<!doctype html>
             <label>First-layer fan (%)<input name="first_layer_fan" type="number" min="0" max="100" step="any" placeholder="Later-layer fan"></label>
             <label>Later-layer fan (%)<input name="fan" type="number" min="0" max="100" step="any" placeholder="Off if first layer set"></label>
           </div>
+        </fieldset>
+        <fieldset>
+          <legend>Travel between strokes</legend>
+          <div class="settings">
+            <label class="check"><input name="optimize_order" type="checkbox"> Reorder and reverse strokes</label>
+            <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
+          </div>
+          <p>Local clearance is calculated from the mandrel model for preview. Include extra clearance for fixtures and deposited material in the physical review.</p>
         </fieldset>
       </fieldset>
     </form>
@@ -111,6 +120,7 @@ function showMetrics(data) {
     ["Z travel", duration(t.z_travel_seconds)], ["XY travel", duration(t.xy_travel_seconds)],
     ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
     ["Surface path", `${(data.summary.chord_length_mm / 1000).toFixed(1)} m`],
+    ["Z lifts / largest", `${t.z_lifts} / ${t.largest_lift_mm.toFixed(2)} mm`],
     ["Peak flow", `${data.peak_flow_mm3_s.toFixed(2)} mm³/s`]
   ];
   el("metrics").replaceChildren();
@@ -141,7 +151,7 @@ el("compile").addEventListener("submit", async event => {
   if (!file) return;
   const options = {};
   for (const [key, value] of new FormData(el("compile"))) {
-    if (value !== "") options[key] = Number(value);
+    if (value !== "") options[key] = key === "optimize_order" ? true : Number(value);
   }
   busy = true;
   el("inputs").disabled = true;
@@ -191,7 +201,9 @@ el("estimate").addEventListener("click", async () => {
       el("audit").textContent = "Klipper model rejected moves · " + failures.join(", ");
     } else {
       const allowance = data.above_cross_section_allowed_by_small_extrusion;
+      const p = data.lookahead_phases_seconds;
       el("audit").textContent = "Klipper motion estimate · " + duration(data.lookahead_seconds) +
+        ` · deposition ${duration(p.print || 0)} · Z travel ${duration(p.z_travel || 0)} · XY travel ${duration(p.xy_travel || 0)} · rotary travel ${duration(p.a_travel || 0)}` +
         " · heating and setup excluded" + (allowance ? ` · ${allowance.toLocaleString()} moves use the small-extrusion allowance` : "");
     }
   } catch (err) {

@@ -125,6 +125,8 @@ class Process:
     first_layer_speed: float | None = None
     first_layer_fan: float | None = None
     fan: float | None = None
+    optimize_order: bool = False
+    travel_margin: float | None = None
 
 
 def limits_from_dict(doc):
@@ -284,6 +286,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
     if limits.safe_z < swept+1:
         raise ValueError("clearance Z must exceed modeled swept envelope plus 1 mm")
     from .toolpath_preview import fingerprint
+    from .travel import MandrelSweep, order_paths
+    sweep = MandrelSweep(crown,job.layers*job.height)
     lines = ["; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE",
              f"; profile-sha256={fingerprint(model)}",
              "; Every motion is commented out; no hardware commissioning or authorization.",
@@ -334,7 +338,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
             lines.append(f";DRY M106 S{pwm} ; layer={layer}")
         nozzle_h = layer*job.height
         bead_h = (layer-.5)*job.height
-        for path in job.paths:
+        paths = (order_paths(job.paths,crown,nozzle_h,prev,limits,sweep,process.travel_margin)
+                 if process.optimize_order else job.paths)
+        for path in paths:
             # Shift the whole path, never individual points: preserve
             # winding, choose nearest equivalent start for travel only.
             initial = crown.point(*path[0],nozzle_h)
@@ -342,20 +348,26 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
             shift = model.axial_direction * 360*round((reference-initial[3])/360)
             path = [(s,a+shift) for s,a in path]
             start = crown.point(*path[0],nozzle_h)
-            if prev is None:
-                v = start.copy(); v[2] = limits.safe_z; v[3] = limits.initial_a
+            same_point = ((process.optimize_order or process.travel_margin is not None)
+                          and prev is not None and np.max(np.abs(prev-start))<=1e-8)
+            if not same_point:
+                clearance = limits.safe_z
+                if prev is None:
+                    v = start.copy(); v[2] = clearance; v[3] = limits.initial_a
+                    travel(v,layer)
+                else:
+                    if process.travel_margin is not None:
+                        clearance = sweep.travel_z(prev,start,limits.safe_z,process.travel_margin)
+                    if limits.retract:
+                        emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
+                    v = prev.copy(); v[2] = clearance
+                    travel(v,layer)
+                v = prev.copy(); v[3] = start[3]
                 travel(v,layer)
-            else:
-                if limits.retract:
-                    emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
-                v = prev.copy(); v[2] = limits.safe_z
-                travel(v,layer)
-            v = prev.copy(); v[3] = start[3]
-            travel(v,layer)
-            v = start.copy(); v[2] = limits.safe_z
-            travel(v,layer); travel(start,layer)
-            if limits.retract and printed_path:
-                emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
+                v = start.copy(); v[2] = clearance
+                travel(v,layer); travel(start,layer)
+                if limits.retract and printed_path:
+                    emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
             endpoint = start
             for p,q in zip(path,path[1:]):
                 for target,length in subdivide(crown,p,q,nozzle_h,bead_h,endpoint):

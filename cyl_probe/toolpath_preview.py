@@ -107,6 +107,7 @@ def preview_data(text,model):
     extrusion = np.fromiter((r.extrusion for r in records[1:]),dtype=float)
     distance = np.where(xyz_distance>=1e-9,xyz_distance,np.maximum(a_delta,np.abs(extrusion)))
     seconds = distance/feed
+    lifts = xyz_delta[travelling & (xyz_delta[:,2]>0),2]
     timing = dict(
         seconds=float(seconds.sum()),
         deposition_seconds=float(seconds[printing].sum()),
@@ -115,6 +116,8 @@ def preview_data(text,model):
         a_travel_seconds=float(seconds[travelling & (a_delta!=0)].sum()),
         retract_prime_seconds=float(seconds[~(printing | travelling)].sum()),
         z_travel_mm=float(np.abs(xyz_delta[travelling,2]).sum()),
+        z_lifts=len(lifts),
+        largest_lift_mm=float(lifts.max()) if len(lifts) else 0.,
         peak_deposition_filament_mm_s=float(np.max(extrusion[printing]/seconds[printing])),
     )
     # Chord estimate only, avoids implying exact planner timing.
@@ -249,5 +252,6 @@ const s=d.summary;
 const minutes=seconds=>(seconds/60).toFixed(1)+' min';
 el('stats').textContent='Layers: '+s.layers+' | Moves: '+s.moves+' | Deposition filament: '+s.filament_mm+' mm | Chord-estimated deposition length: '+s.chord_length_mm+' mm\nXYZ range: '+s.xyz_min.map(v=>v.toFixed(3)).join(', ')+' → '+s.xyz_max.map(v=>v.toFixed(3)).join(', ')+' mm\nA range: '+s.a_min.toFixed(3)+' → '+s.a_max.toFixed(3)+'° (unwrapped)';
 el('stats').textContent+='\nFeed-only time: '+minutes(s.timing.seconds)+' · deposition '+minutes(s.timing.deposition_seconds)+' · Z travel '+minutes(s.timing.z_travel_seconds)+' · XY travel '+minutes(s.timing.xy_travel_seconds)+' · rotary travel '+minutes(s.timing.a_travel_seconds)+' · retract/prime '+minutes(s.timing.retract_prime_seconds);
+el('stats').textContent+='\nZ travel: '+s.timing.z_travel_mm.toFixed(1)+' mm · '+s.timing.z_lifts+' lifts · largest '+s.timing.largest_lift_mm.toFixed(2)+' mm';
 draw();
 </script></html>"""

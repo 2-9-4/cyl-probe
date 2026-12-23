@@ -80,6 +80,7 @@ def audit_records(records, make_move, lookahead, head, core):
     worst_area = 0.
     high_ratio_allowance = 0
     peak_a_speed = peak_e_speed = 0.
+    planned_phases = Counter()
     first = records[0].axes
     position = (first[0],first[1],first[2],0.,first[3])
     extruder, rotary = head.extra_axes
@@ -88,7 +89,9 @@ def audit_records(records, make_move, lookahead, head, core):
     def flush(lazy=False):
         nonlocal planned_time,peak_a_speed,peak_e_speed
         for move in lookahead.flush(lazy=lazy):
-            planned_time += move.accel_t+move.cruise_t+move.decel_t
+            duration = move.accel_t+move.cruise_t+move.decel_t
+            planned_time += duration
+            planned_phases[move.audit_phase] += duration
             peak_a_speed = max(peak_a_speed,abs(move.axes_r[4])*move.cruise_v)
             peak_e_speed = max(peak_e_speed,abs(move.axes_r[3])*move.cruise_v)
 
@@ -98,7 +101,9 @@ def audit_records(records, make_move, lookahead, head, core):
         position = move.end_pos
         if not move.move_d:
             continue
-        dx,dy,_,de,da = move.axes_d
+        dx,dy,dz,de,da = move.axes_d
+        move.audit_phase = (("z_travel" if dz else "a_travel" if da else "xy_travel")
+                            if record.kind=="travel" else record.kind)
         rotary_degrees += abs(da)
         nominal_time += move.move_d/(record.feed/60.)
         if record.kind == "print":
@@ -144,6 +149,7 @@ def audit_records(records, make_move, lookahead, head, core):
         "a_total_travel_turns":rotary_degrees/360.,
         "feed_only_seconds":nominal_time,
         "lookahead_seconds":None if rejected else planned_time,
+        "lookahead_phases_seconds":None if rejected else dict(planned_phases),
         "peak_planned_a_deg_s":None if rejected else peak_a_speed,
         "peak_planned_e_mm_s_before_pressure_advance":None if rejected else peak_e_speed,
     }

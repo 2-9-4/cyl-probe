@@ -6,10 +6,11 @@ import pytest
 from cyl_probe.geometry import Model, COLLAR
 from cyl_probe.fixtures import synthetic
 from cyl_probe.toolpath import (
-    Crown, job_from_dict, model_from_profile, limits_from_dict,
+    Crown, Process, job_from_dict, model_from_profile, limits_from_dict,
     compile_job, check_design,
 )
 from cyl_probe.toolpath_preview import parse_gcode, preview_data, render_html
+from cyl_probe.travel import MandrelSweep
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -34,6 +35,44 @@ def compiled(doc=None, model=None, limits=None):
     model = model or concentric()
     return compile_job(job_from_dict(doc or document()),model,
                        limits_from_dict(limits or example_limits())),model
+
+
+@pytest.mark.parametrize("direction",[1,-1])
+def test_local_mandrel_bound_covers_rotated_tilted_surface(direction):
+    truth,_ = synthetic()
+    model = Model(truth.x,truth.p,direction)
+    sweep = MandrelSweep(Crown(model),.4)
+    for t in (-15.,0.,38.,182.,215.):
+        for a in (12.,90.,180.,270.):
+            for phi in (0.,105.,220.,345.):
+                x,_,z = truth.point(t,phi,a)
+                assert sweep.upper_z(direction*x,direction*x) >= z
+
+
+def test_order_and_local_lift_keep_deposition_with_less_travel():
+    model = concentric()
+    job = job_from_dict(document([[[20,0],[200,0]],[[20,5],[200,5]],[[20,10],[200,10]]],1))
+    limits = limits_from_dict(example_limits())
+    original = preview_data(compile_job(job,model,limits),model)["summary"]
+    text = compile_job(job,model,limits,process=Process(optimize_order=True,travel_margin=.5))
+    result = preview_data(text,model)["summary"]
+    assert result["filament_mm"] == original["filament_mm"]
+    assert result["chord_length_mm"] == original["chord_length_mm"]
+    assert result["timing"]["z_travel_mm"] < original["timing"]["z_travel_mm"]
+    assert result["timing"]["xy_travel_seconds"] < original["timing"]["xy_travel_seconds"]
+    records = parse_gcode(text,model)
+    assert records[0].axes[2] == records[-1].axes[2] == limits.safe_z
+
+
+def test_local_mode_leaves_no_hop_between_exactly_joined_strokes():
+    model = concentric()
+    job = job_from_dict(document([[[20,0],[100,0]],[[100,0],[200,0]]],1))
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job,model,limits,process=Process(travel_margin=.5))
+    records = parse_gcode(text,model)
+    first = next(i for i,record in enumerate(records) if record.kind=="print")
+    last = max(i for i,record in enumerate(records) if record.kind=="print")
+    assert all(record.kind=="print" for record in records[first:last+1])
 
 
 def test_crown_and_inverse_concentric():
