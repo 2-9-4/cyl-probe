@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import threading
@@ -8,9 +9,21 @@ import pytest
 
 from cyl_probe.fixtures import synthetic
 from cyl_probe.toolpath import limits_from_dict, read_object
-from cyl_probe.web import PreviewServer, Profiles
+from cyl_probe.web import Moonraker, PreviewServer, Profiles
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@pytest.mark.parametrize("wrapped",[False,True])
+def test_moonraker_upload_response(monkeypatch,wrapped):
+    item = {"item":{"path":"cyl-probe-dry-runs/job.dry.gcode"}}
+    payload = {"result":item} if wrapped else item
+    def response(request,timeout):
+        assert request.full_url.endswith("/server/files/upload")
+        assert b'name="print"\r\n\r\nfalse' in request.data
+        return io.BytesIO(json.dumps(payload).encode())
+    monkeypatch.setattr("cyl_probe.web.urlopen",response)
+    assert Moonraker().upload("job.dry.gcode",b";DRY G90\n") == item["item"]["path"]
 
 
 class FakeMoonraker:

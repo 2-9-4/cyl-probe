@@ -24,7 +24,9 @@ class Moonraker:
         req = Request(MOONRAKER + path, data=data, headers=headers or {})
         try:
             with urlopen(req, timeout=10) as response:
-                return json.load(response)["result"]
+                payload = json.load(response)
+                # File upload replies may return the item at the top level.
+                return payload.get("result",payload)
         except HTTPError as error:
             raise ValueError(f"Moonraker returned HTTP {error.code} for {path}") from error
         except (URLError, TimeoutError) as error:
