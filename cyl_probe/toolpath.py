@@ -126,6 +126,7 @@ class Process:
     fan: float | None = None
     optimize_order: bool = False
     alternate_path_orientation: bool = False
+    no_hop_under_mm: float = 8.0
     travel_margin: float | None = None
 
 
@@ -349,19 +350,18 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         emit(v,0,f,layer,"travel")
 
     printed_path = False
+    previous_material_end = None
     def classify_path(path):
         s_values = [point[0] for point in path]
         a_values = [point[1] for point in path]
         s_span = max(s_values)-min(s_values)
         a_span = max(a_values)-min(a_values)
-        # LineStudio's grid consists of constant-S wraps and constant-angle
-        # axial strokes. Leave genuinely diagonal guide paths in both sets.
-        eps = 1e-7
-        if s_span <= eps and a_span > eps:
-            return "theta"
-        if a_span <= eps and s_span > eps:
-            return "axial"
-        return "mixed"
+        # Classify by which normalized coordinate span is smaller. Exported
+        # guide lines can have slight numeric drift and are not always exactly
+        # constant in S or angle.
+        s_fraction = s_span/max(job.end-job.start,1e-9)
+        a_fraction = a_span/360.
+        return "theta" if s_fraction <= a_fraction else "axial"
 
     classified = [(path,classify_path(path)) for path in job.paths]
     for layer in range(1, job.layers+1):
@@ -376,7 +376,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         layer_paths = job.paths
         if process.alternate_path_orientation:
             orientation = "theta" if layer % 2 else "axial"
-            selected = [path for path,kind in classified if kind in (orientation,"mixed")]
+            selected = [path for path,kind in classified if kind == orientation]
             if not selected:
                 raise ValueError(f"alternate layer {layer} has no {orientation} paths")
             layer_paths = tuple(selected)
@@ -398,7 +398,12 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                     v = start.copy(); v[2] = clearance; v[3] = limits.initial_a
                     travel(v,layer)
                 else:
-                    if process.travel_margin is not None:
+                    travel_distance = (surface_length(
+                        model,previous_material_end,path[0],nozzle_h)
+                        if previous_material_end is not None else math.inf)
+                    if travel_distance < process.no_hop_under_mm:
+                        clearance = float(prev[2])
+                    elif process.travel_margin is not None:
                         clearance = sweep.travel_z(prev,start,limits.safe_z,process.travel_margin)
                     if limits.retract:
                         emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
@@ -428,6 +433,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                     if distance <= 1e-8:
                         raise ValueError("material segment maps to no machine motion")
                     emit(target,volume/area,60*distance/seconds,layer,"print")
+            previous_material_end = path[-1]
             printed_path = True
     v = prev.copy(); v[2] = limits.safe_z
     if limits.retract:

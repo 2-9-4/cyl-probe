@@ -81,9 +81,10 @@ PAGE = """<!doctype html>
             <label class="check"><input name="alternate_path_orientation" type="checkbox"> Alternate theta wraps and axial strokes by layer</label>
             <label class="check"><input name="preserve_axial_position" type="checkbox"> Keep the file's axial position</label>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
+            <label>No Z hop for travels under (mm)<input name="no_hop_under_mm" type="number" min="0" max="100" step="any" value="8"></label>
           </div>
           <p>Local clearance is calculated from the mandrel model for preview. Include extra clearance for fixtures and deposited material in the physical review.</p>
-          <p>When enabled, odd layers print constant-S theta wraps and even layers print constant-angle axial strokes. The pattern repeats for any layer count; mixed guide paths remain on every layer.</p>
+          <p>When enabled, odd layers print theta wraps and even layers print axial strokes. Paths are assigned by their normalized S and angle spans, so small coordinate drift in the JSON does not put all paths on every layer.</p>
         </fieldset>
       </fieldset>
     </form>

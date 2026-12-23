@@ -104,9 +104,16 @@ planned time by motion type.
 shape guidance and separates constant-S angular paths from constant-angle
 axial paths. Odd numbered layers print the theta wraps; even numbered layers
 print the axial strokes, repeating for the selected layer count. Diagonal or
-otherwise mixed guide paths remain on every layer. Leave the option off to
-repeat every path on every layer as before. Layer numbers in generated output
-start at 1.
+slightly varying guide paths are classified by their normalized S and angle
+span, so small export rounding drift does not make every path repeat on every
+layer. Leave the option off to repeat every path on every layer as before.
+Layer numbers in generated output start at 1.
+
+**No Z hop for travels under (mm)** defaults to 8 mm of modeled surface
+distance between consecutive strokes. Shorter travels retract and reposition
+at the current layer height without lifting to clearance. Review these low
+travels in the preview: they can cross the shell or catch deposited material.
+Set the threshold to 0 to restore a clearance lift for every stroke change.
 
 Local clearance only bounds the fitted mandrel and ideal radial layers.
 Validate supports, nozzle/toolhead geometry, residual runout and bead

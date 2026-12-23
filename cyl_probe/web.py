@@ -254,6 +254,7 @@ def print_options(job, limits, options):
         fan=value("fan",0,100,0. if first_fan is not None else None),
         optimize_order=optimize_order,
         alternate_path_orientation=alternate,
+        no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
         travel_margin=value("travel_margin",0,10),
     )
     return job,limits,process
