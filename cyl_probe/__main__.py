@@ -51,9 +51,14 @@ def main():
     q.add_argument("gcode", type=Path)
     q.add_argument("--profile", required=True, type=Path)
     q.add_argument("--output", required=True, type=Path)
+    q = sub.add_parser("audit", help="exercise installed Klipper planning offline on commented G-code")
+    q.add_argument("gcode", type=Path)
+    q.add_argument("--profile", required=True, type=Path)
+    q.add_argument("--klipper-tree", required=True, type=Path)
+    q.add_argument("--settings", required=True, type=Path)
     args = p.parse_args()
     try:
-        if args.output.exists():
+        if args.cmd != "audit" and args.output.exists():
             raise ValueError("output already exists; choose a new path")
         if args.cmd == "compile":
             from .toolpath import read_object, job_from_dict, model_from_profile, limits_from_dict, compile_job
@@ -76,6 +81,13 @@ def main():
             html = render_html(args.gcode.read_text(), model_from_profile(read_object(args.profile)))
             with args.output.open("x") as f:
                 f.write(html)
+        elif args.cmd == "audit":
+            from .klipper_audit import audit_gcode
+            from .toolpath import read_object, model_from_profile
+            report = audit_gcode(args.gcode.read_text(), model_from_profile(read_object(args.profile)),
+                                 args.klipper_tree, read_object(args.settings))
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 2 if report["stock_rejections"] else 0
         elif args.cmd == "simulate":
             truth,rows = synthetic(args.seed_center,args.seed)
             write_csv(args.output,rows)
@@ -94,7 +106,7 @@ def main():
                 return 2
             with args.output.open("x") as f:
                 f.write(payload+"\n")
-    except (ValueError,OSError,TypeError,KeyError,OverflowError) as exc:
+    except (ValueError,OSError,TypeError,KeyError,OverflowError,ImportError) as exc:
         p.exit(2,f"error: {exc}\n")
     return 0
 
