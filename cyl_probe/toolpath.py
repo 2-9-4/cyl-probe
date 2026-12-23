@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 import numpy as np
-from .geometry import COLLAR, LENGTH, Model, rotate_local, unit
+from .geometry import COLLAR, LENGTH, Model, unit
 
 SCHEMA = "cylpath-v1"
 MAX_POINTS = 500_000
@@ -154,29 +154,39 @@ class Crown:
         self.origin = model.shaft_origin
         self.vertical = self.frame[2]
         self.machine_signs = np.array([model.axial_direction, 1, 1, model.axial_direction])
+        self.radial_normal = tuple(map(float,self.n))
+        self.radial_binormal = tuple(map(float,self.b))
+        self.vertical_x, _, self.vertical_z = self.vertical.tolist()
+        self.radius, self.taper = model.p[9:11].tolist()
 
     def point(self, s, phi, h):
         phi_rad = math.radians(phi % 360)
         c, sn = math.cos(phi_rad), math.sin(phi_rad)
-        v = c*self.n+sn*self.b
-        derivative = -sn*self.n+c*self.b
+        nx,ny,nz = self.radial_normal
+        bx,by,bz = self.radial_binormal
+        vx,vy,vz = c*nx+sn*bx,c*ny+sn*by,c*nz+sn*bz
         # b.z is zero by basis construction. Include shaft pitch and
         # mandrel-axis tilt instead of assuming angle==motor coordinate.
-        dc = self.vertical[2]*derivative[1]
-        ds = self.vertical[2]*derivative[2]
-        rhs = -self.vertical[0]*derivative[0]
+        dc = self.vertical_z*(-sn*ny+c*by)
+        ds = self.vertical_z*(-sn*nz+c*bz)
+        rhs = -self.vertical_x*(-sn*nx+c*bx)
         amplitude = math.hypot(dc, ds)
         if amplitude <= abs(rhs):
             raise ValueError("upper crown not observable")
         phase = math.atan2(ds, dc)
-        a1 = math.asin(rhs/amplitude)-phase
-        a2 = math.pi-math.asin(rhs/amplitude)-phase
-        a_deg = max((math.degrees(a1), math.degrees(a2)),
-                    key=lambda a: float((rotate_local(v, a) @ self.frame.T)[2]))
+        root = math.asin(rhs/amplitude)
+        a1,a2 = root-phase,math.pi-root-phase
+        # The axial contribution is identical at both roots and shaft y has
+        # no vertical projection. Compare the two rotated transverse heights.
+        z1 = vy*math.sin(a1)+vz*math.cos(a1)
+        z2 = vy*math.sin(a2)+vz*math.cos(a2)
+        a_deg = math.degrees(a2 if z2>z1 else a1)
         a_deg += 360*round((phi-a_deg)/360)
         t = s-COLLAR
-        local = self.model.center + t*self.w + (self.model.radius(t)+h)*v
-        xyz = self.origin + rotate_local(local, a_deg) @ self.frame.T
+        radius = self.radius-self.taper*max(0.,t)+h
+        x,y,z = self.model.center + t*self.w + radius*np.array([vx,vy,vz])
+        sa,ca = math.sin(math.radians(a_deg)),math.cos(math.radians(a_deg))
+        xyz = self.origin + self.frame @ [x,ca*y-sa*z,sa*y+ca*z]
         return np.array([*xyz, a_deg]) * self.machine_signs
 
     def material(self, xyza):
@@ -204,9 +214,10 @@ def split_collar(p, q):
     return [q]
 
 
-def subdivide(crown, p, q, h, bead_h):
+def subdivide(crown, p, q, h, bead_h, start=None):
     """Split at collar, bound material distance/angular step, then adapt to
     calibrated XYZ/A midpoint interpolation error. Not a collision proof."""
+    v0 = crown.point(*p,h) if start is None else start
     for end in split_collar(p, q):
         length = surface_length(crown.model, p, end, bead_h)
         n = max(1, math.ceil(length/2), math.ceil(abs(end[1]-p[1])/3))
@@ -216,22 +227,24 @@ def subdivide(crown, p, q, h, bead_h):
         last = p
         for i in range(1, n+1):
             next_ = (x+(end[0]-x)*i/n, a+(end[1]-a)*i/n)
-            yield from _refine(crown, last, next_, h, bead_h, 0)
+            v1 = crown.point(*next_,h)
+            yield from _refine(crown,last,next_,h,bead_h,0,v0,v1,length if n==1 else None)
             last = next_
+            v0 = v1
         p = end
 
 
-def _refine(crown, p, q, h, bead_h, depth):
+def _refine(crown, p, q, h, bead_h, depth, v0, v1, length=None):
     midpoint = tuple((a+b)/2 for a,b in zip(p,q))
-    v0, v1, vm = crown.point(*p,h), crown.point(*q,h), crown.point(*midpoint,h)
+    vm = crown.point(*midpoint,h)
     error = np.abs(vm-(v0+v1)/2)
     if np.max(error[:3]) > .02 or error[3] > .02:
         if depth >= 12:
             raise ValueError("cannot meet transform interpolation tolerance")
-        yield from _refine(crown,p,midpoint,h,bead_h,depth+1)
-        yield from _refine(crown,midpoint,q,h,bead_h,depth+1)
+        yield from _refine(crown,p,midpoint,h,bead_h,depth+1,v0,vm)
+        yield from _refine(crown,midpoint,q,h,bead_h,depth+1,vm,v1)
     else:
-        yield v1, surface_length(crown.model,p,q,bead_h)
+        yield v1, surface_length(crown.model,p,q,bead_h) if length is None else length
 
 
 def check_design(job, model, radius_tolerance):
@@ -280,7 +293,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
                 raise ValueError(f"{name} endpoint {value:.5f} outside declared limits")
         moves += 1
         if moves > move_limit:
-            raise ValueError("move budget exceeded")
+            raise ValueError(f"move budget exceeded ({move_limit:,} records)")
         lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",v))
                      +f" E{e:.7f} F{f:.6f} ; layer={layer} kind={kind}")
         prev = v.copy()
@@ -327,11 +340,13 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
             travel(v,layer); travel(start,layer)
             if limits.retract and printed_path:
                 emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
+            endpoint = start
             for p,q in zip(path,path[1:]):
-                for target,length in subdivide(crown,p,q,nozzle_h,bead_h):
+                for target,length in subdivide(crown,p,q,nozzle_h,bead_h,endpoint):
+                    endpoint = target
                     if length <= 1e-10:
                         continue
-                    xyz = float(np.linalg.norm(target[:3]-prev[:3]))
+                    xyz = math.dist(target[:3],prev[:3])
                     da = abs(target[3]-prev[3])
                     dz = abs(target[2]-prev[2])
                     seconds = max(length/job.speed,xyz/limits.xyz_speed,da/limits.a_speed,dz/limits.z_speed)

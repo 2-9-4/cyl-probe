@@ -1,6 +1,7 @@
 """Loopback-only rotary preview and commented G-code upload service."""
 import argparse
 from collections import OrderedDict
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -16,14 +17,16 @@ from .toolpath_preview import fingerprint, render_html
 from .web_page import PAGE
 
 MAX_UPLOAD = 8 * 1024 * 1024
+MAX_WEB_MOVES = 300_000
+MAX_JOB_CACHE = 48 * 1024 * 1024
 MOONRAKER = "http://127.0.0.1:7125"
 
 
 class Moonraker:
-    def request(self, path, *, data=None, headers=None):
+    def request(self, path, *, data=None, headers=None, timeout=10):
         req = Request(MOONRAKER + path, data=data, headers=headers or {})
         try:
-            with urlopen(req, timeout=10) as response:
+            with urlopen(req, timeout=timeout) as response:
                 payload = json.load(response)
                 # File upload replies may return the item at the top level.
                 return payload.get("result",payload)
@@ -48,7 +51,8 @@ class Moonraker:
         ).encode()
         result = self.request("/server/files/upload",
                               data=fields+file_header+gcode+f"\r\n--{boundary}--\r\n".encode(),
-                              headers={"Content-Type":f"multipart/form-data; boundary={boundary}"})
+                              headers={"Content-Type":f"multipart/form-data; boundary={boundary}"},
+                              timeout=60)
         return result["item"]["path"]
 
 
@@ -118,14 +122,15 @@ class PreviewServer(ThreadingHTTPServer):
                 raise ValueError(note)
             model = model_from_profile(profile)
             job = job_from_dict(json.loads(body))
-            gcode = compile_job(job,model,self.limits,move_limit=100_000)
-            preview = render_html(gcode,model).encode()
+            gcode = compile_job(job,model,self.limits,move_limit=MAX_WEB_MOVES)
+            preview = gzip.compress(render_html(gcode,model).encode(),compresslevel=1)
             job_id = uuid4().hex
             stem = re.sub(r"[^a-zA-Z0-9_-]+","-",name.removesuffix(".cylpath.json")).strip("-")[:60]
             filename = f"{stem or 'grid'}-{job_id[:12]}.dry.gcode"
             with self.jobs_lock:
                 self.jobs[job_id] = (filename,gcode.encode(),preview,fingerprint(model))
-                if len(self.jobs)>3:
+                while len(self.jobs)>1 and (len(self.jobs)>3 or
+                        sum(len(item[1])+len(item[2]) for item in self.jobs.values())>MAX_JOB_CACHE):
                     self.jobs.popitem(last=False)
             return {"job":job_id,"profile":profile_summary(profile,note)}
         finally:
@@ -145,13 +150,21 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(15)
 
-    def send(self, status, body, content_type, filename=None):
+    def send(self, status, body, content_type, filename=None, *, compressed=False):
+        gzip_accepted = compressed and re.search(
+            r"(?:^|,)\s*gzip\s*(?:,|$)",self.headers.get("Accept-Encoding",""),re.IGNORECASE)
+        if compressed and not gzip_accepted:
+            body = gzip.decompress(body)
         self.send_response(status)
         self.send_header("Content-Type",content_type)
         self.send_header("Content-Length",str(len(body)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("X-Frame-Options","SAMEORIGIN")
+        if compressed:
+            self.send_header("Vary","Accept-Encoding")
+            if gzip_accepted:
+                self.send_header("Content-Encoding","gzip")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                          "style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
@@ -188,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.send_json(404,{"error":str(error)})
             if match[2] == "preview":
-                return self.send(200,preview,"text/html; charset=utf-8")
+                return self.send(200,preview,"text/html; charset=utf-8",compressed=True)
             return self.send(200,gcode,"text/plain; charset=utf-8",filename)
         self.send_error(404)
 

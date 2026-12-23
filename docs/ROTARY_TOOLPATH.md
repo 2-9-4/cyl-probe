@@ -70,6 +70,12 @@ the path and select **Download G-code** or **Upload dry-run G-code to
 printer**. Upload stores the fully commented output in Moonraker under
 `cyl-probe-dry-runs/`. The service does not submit a print command.
 
+The web service accepts cylinder paths up to 8 MiB and compiled jobs
+up to 300,000 move records. It compresses the HTML when the browser
+accepts gzip and preserves all move records for inspection and download.
+If a job exceeds the web move budget, the CLI compiler retains its
+separate one-million-move budget.
+
 The service watches for a completed buffered scan or a saved CSV selected
 with `CYL_SCAN_LOAD FILE=/path/to/scan.csv`. An accepted fit
 becomes the active profile and is saved at

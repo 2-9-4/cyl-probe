@@ -25,7 +25,7 @@ def fingerprint(model):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Record:
     axes: tuple
     extrusion: float
@@ -81,14 +81,13 @@ def preview_data(text,model):
     # parsed G-code rather than rounded display coordinates.
     xyz = physical[:,:3]
     filament = sum(r.extrusion for r in records if r.kind=="print")
-    print_distance = 0.
-    for i,r in enumerate(records):
-        if i and r.kind=="print":
-            # Chord estimate only, avoids implying exact planner timing.
-            print_distance += float(np.linalg.norm(material[i]-material[i-1]))
+    kinds = [r.kind for r in records]
+    printing = np.fromiter((kind=="print" for kind in kinds[1:]),dtype=bool)
+    # Chord estimate only, avoids implying exact planner timing.
+    print_distance = float(np.linalg.norm(np.diff(material,axis=0)[printing],axis=1).sum())
     return dict(
         material=np.round(material,4).tolist(), machine=np.round(physical,4).tolist(),
-        layers=[r.layer for r in records], kinds=[r.kind for r in records],
+        layers=[r.layer for r in records], kinds=kinds,
         extrusion=[r.extrusion for r in records], feeds=[r.feed for r in records],
         radius=[float(model.radius(-15)),float(model.radius(215))],
         summary=dict(moves=len(records), layers=records[-1].layer,
@@ -136,47 +135,77 @@ for(let i=1;i<=d.summary.layers;i++){const o=document.createElement('option');o.
 el('step').max=N-1;el('step').value=N-1;
 const colors=['#0e7490','#db2777','#65a30d','#c2410c','#7c3aed','#0369a1'];
 let timer=null;
-function draw(){
- const points=d[el('frame').value], limit=Number(el('step').value), layer=Number(el('layer').value), show=el('travel').checked;
+let viewKey=null;
+const screenX=new Float64Array(N), screenY=new Float64Array(N);
+function project(show){
+ const key=[el('frame').value,el('orbit').value,el('elev').value,show].join(':');
+ if(key===viewKey)return;
+ viewKey=key;
+ const points=d[el('frame').value];
  const a=Number(el('orbit').value)*Math.PI/180, b=Number(el('elev').value)*Math.PI/180;
  const w=ctx.canvas.width,h=ctx.canvas.height;
- // Use orthographic rotation about the axial direction with a small
- // fixed view shear so circular geometry and radial layers remain visible.
- const proj=([x,y,z])=>{
-   const u=y*Math.cos(a)-z*Math.sin(a), v=y*Math.sin(a)+z*Math.cos(a);
-   return [x*Math.cos(b)-u*Math.sin(b), v];
- };
+ const ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b);
  let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
  for(let i=0;i<N;i++){
+   const [x,y,z]=points[i];
+   const px=x*cb-(y*ca-z*sa)*sb, py=y*sa+z*ca;
+   screenX[i]=px;screenY[i]=py;
    if(d.kinds[i]!=='print'&&!show)continue;
-   const [x,y]=proj(points[i]);xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+   xmin=Math.min(xmin,px);xmax=Math.max(xmax,px);ymin=Math.min(ymin,py);ymax=Math.max(ymax,py);
  }
  const scale=Math.min((w-100)/Math.max(1,xmax-xmin),(h-80)/Math.max(1,ymax-ymin));
- const map=p=>{const [x,y]=proj(p);return [w/2+(x-(xmin+xmax)/2)*scale,h/2-(y-(ymin+ymax)/2)*scale]};
+ const centerX=(xmin+xmax)/2,centerY=(ymin+ymax)/2;
+ for(let i=0;i<N;i++){
+   screenX[i]=w/2+(screenX[i]-centerX)*scale;
+   screenY[i]=h/2-(screenY[i]-centerY)*scale;
+ }
+}
+function draw(){
+ const limit=Number(el('step').value),layer=Number(el('layer').value),show=el('travel').checked;
+ project(show);
+ const w=ctx.canvas.width,h=ctx.canvas.height;
  ctx.clearRect(0,0,w,h);
- // Batch strokes by layer/travel to avoid hundreds of thousands of draws.
- for(let j=0;j<=d.summary.layers;j++){
-   if(j===0&&!show || j!==0&&layer&&j!==layer)continue;
-   ctx.strokeStyle=j===0?'#94a3b8':colors[(j-1)%colors.length];
-   ctx.lineWidth=j===0?1:2;ctx.setLineDash(j===0?[4,5]:[]);ctx.beginPath();
+ const segment=i=>{
+   ctx.moveTo(screenX[i-1],screenY[i-1]);ctx.lineTo(screenX[i],screenY[i]);
+ };
+ if(show){
+   ctx.strokeStyle='#94a3b8';ctx.lineWidth=1;ctx.setLineDash([4,5]);ctx.beginPath();
    for(let i=1;i<=limit;i++){
-     const kind=d.kinds[i];
-     if(j===0 ? kind!=='travel'||(layer&&d.layers[i]!==layer) : kind!=='print'||d.layers[i]!==j)continue;
-     ctx.moveTo(...map(points[i-1]));ctx.lineTo(...map(points[i]));
+     if(d.kinds[i]==='travel'&&(!layer||d.layers[i]===layer))segment(i);
    }
    ctx.stroke();
  }
- ctx.setLineDash([]);ctx.fillStyle='#182432';
- if(show||d.kinds[limit]==='print'){ctx.beginPath();ctx.arc(...map(points[limit]),4,0,2*Math.PI);ctx.fill()}
+ ctx.lineWidth=2;ctx.setLineDash([]);
+ let currentLayer=0;
+ for(let i=1;i<=limit;i++){
+   const l=d.layers[i];
+   if(d.kinds[i]!=='print'||(layer&&l!==layer))continue;
+   if(l!==currentLayer){
+     if(currentLayer)ctx.stroke();
+     currentLayer=l;ctx.strokeStyle=colors[(l-1)%colors.length];ctx.beginPath();
+   }
+   segment(i);
+ }
+ if(currentLayer)ctx.stroke();
+ ctx.fillStyle='#182432';
+ if(show||d.kinds[limit]==='print'){
+   ctx.beginPath();ctx.arc(screenX[limit],screenY[limit],4,0,2*Math.PI);ctx.fill();
+ }
  const m=d.machine[limit];
  el('position').textContent='Move '+(limit+1)+' / '+N+' · '+d.kinds[limit]+' · L'+d.layers[limit]+' · X '+m[0]+' Y '+m[1]+' Z '+m[2]+' A '+m[3]+' E '+d.extrusion[limit]+' F '+d.feeds[limit];
 }
-for(const id of ['frame','layer','travel','orbit','elev','step'])el(id).addEventListener('input',draw);
+let pending=false;
+function scheduleDraw(){
+ if(pending)return;
+ pending=true;
+ requestAnimationFrame(()=>{pending=false;draw()});
+}
+for(const id of ['frame','layer','travel','orbit','elev','step'])el(id).addEventListener('input',scheduleDraw);
 el('play').onclick=()=>{
  if(timer){clearInterval(timer);timer=null;el('play').textContent='Play';return}
  if(Number(el('step').value)>=N-1)el('step').value=0;
  el('play').textContent='Pause';
- timer=setInterval(()=>{el('step').value=Math.min(N-1,Number(el('step').value)+Math.max(1,Math.floor(N/250)));draw();if(Number(el('step').value)>=N-1){clearInterval(timer);timer=null;el('play').textContent='Play'}},40)
+ timer=setInterval(()=>{el('step').value=Math.min(N-1,Number(el('step').value)+Math.max(1,Math.floor(N/250)));scheduleDraw();if(Number(el('step').value)>=N-1){clearInterval(timer);timer=null;el('play').textContent='Play'}},40)
 };
 const s=d.summary;
 el('stats').textContent='Layers: '+s.layers+' | Moves: '+s.moves+' | Deposition filament: '+s.filament_mm+' mm | Chord-estimated deposition length: '+s.chord_length_mm+' mm\nXYZ range: '+s.xyz_min.map(v=>v.toFixed(3)).join(', ')+' → '+s.xyz_max.map(v=>v.toFixed(3)).join(', ')+' mm\nA range: '+s.a_min.toFixed(3)+' → '+s.a_max.toFixed(3)+'° (unwrapped)';

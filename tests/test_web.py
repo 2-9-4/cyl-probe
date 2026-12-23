@@ -1,3 +1,4 @@
+import gzip
 import io
 import json
 from pathlib import Path
@@ -61,7 +62,11 @@ def test_preview_and_upload_with_latest_scan(tmp_path):
             assert not moonraker.uploaded
             job_url = base+"/jobs/"+result["job"]
             with urlopen(job_url+"/preview") as response:
-                assert b"Reconstructed from emitted physical XYZA/E" in response.read()
+                html = response.read()
+                assert b"Reconstructed from emitted physical XYZA/E" in html
+            with urlopen(Request(job_url+"/preview",headers={"Accept-Encoding":"gzip, deflate"})) as response:
+                assert response.headers["Content-Encoding"] == "gzip"
+                assert gzip.decompress(response.read()) == html
             with urlopen(job_url+"/download") as response:
                 gcode = response.read()
             assert all(line.startswith(b";") for line in gcode.splitlines())
