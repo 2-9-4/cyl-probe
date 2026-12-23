@@ -174,7 +174,7 @@ class PreviewServer(ThreadingHTTPServer):
         finally:
             self.compile_slot.release()
 
-    def estimate(self, gcode, expected_profile):
+    def estimate(self, gcode, expected_profile, corner=None):
         if self.klipper_tree is None:
             raise ValueError("This server has no Klipper checkout for planner estimates")
         if not self.compile_slot.acquire(blocking=False):
@@ -186,6 +186,9 @@ class PreviewServer(ThreadingHTTPServer):
             if fingerprint(model) != expected_profile:
                 raise ValueError("The active profile changed. Compile the cylinder path again.")
             settings = self.profiles.moonraker.planner_settings()
+            if corner is not None:
+                settings["rotary"]["instantaneous_corner_velocity"] = number(
+                    corner,"A junction speed",0,100)
             # Klipper imports install signal handlers. Keep them in a dedicated
             # main-thread process and out of the threaded HTTP server.
             with tempfile.TemporaryDirectory(prefix="cyl-audit-") as directory:
@@ -332,7 +335,12 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/estimate",self.path)
             if match:
                 _,gcode,_,expected_profile = self.get_job(match[1])
-                return self.send_json(200,self.server.estimate(gcode,expected_profile))
+                length = int(self.headers.get("Content-Length","0"))
+                if length>1024:
+                    raise ValueError("Estimate settings too large")
+                options = json.loads(self.rfile.read(length) or b"{}")
+                return self.send_json(200,self.server.estimate(
+                    gcode,expected_profile,options.get("a_junction_speed")))
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload",self.path)
             if match:
                 filename,gcode,_,expected_profile = self.get_job(match[1])

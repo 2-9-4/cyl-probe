@@ -54,10 +54,12 @@ PAGE = """<!doctype html>
             <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
             <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
             <label>Rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="1"></label>
             <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
             <label>Layer height (mm)<input name="layer_height" type="number" min="0.05" max="1" step="any" placeholder="From file"></label>
             <label>Bead width (mm)<input name="bead_width" type="number" min="0.05" max="3" step="any" placeholder="From file"></label>
           </div>
+          <p>A junction speed limits the instantaneous change in rotary velocity between moves. Higher values can shorten estimates but increase shock and missed-step risk. Start low and qualify changes on a short path.</p>
         </fieldset>
         <fieldset>
           <legend>Flow and part cooling</legend>
@@ -196,7 +198,9 @@ el("estimate").addEventListener("click", async () => {
   el("estimate").disabled = true;
   el("audit").textContent = "Running offline Klipper lookahead…";
   try {
-    const data = await request(selectedJob + "/estimate", {method: "POST"});
+    const corner = el("compile").elements.namedItem("a_junction_speed").value;
+    const settings = corner === "" ? {} : {a_junction_speed: Number(corner)};
+    const data = await request(selectedJob + "/estimate", {method: "POST", body: JSON.stringify(settings)});
     if (job !== selectedJob) return;
     if (data.lookahead_seconds === null) {
       const failures = Object.entries(data.stock_rejections).map(([name, count]) => `${name} (${count})`);
