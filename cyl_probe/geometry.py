@@ -33,6 +33,7 @@ class Model:
     """x fixed at seed plane; p=[y,z,yaw,pitch, t,b,n, tilt_b,tilt_n,R,k]."""
     x: float
     p: np.ndarray
+    axial_direction: int = 1
 
     @property
     def shaft_origin(self):

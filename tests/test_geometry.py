@@ -70,7 +70,7 @@ def test_reject_outlier():
 
 def test_plan():
     p = list(plan([115,150,75]))
-    assert len(p)==252
+    assert len(p)==180
     assert all(np.isfinite(row).all() for row in p)
 
 

@@ -93,7 +93,10 @@ def model_from_profile(profile):
     if not isinstance(params, list) or len(params) != 11:
         raise ValueError("invalid calibration parameters")
     p = np.array([number(x, "calibration parameter") for x in params])
-    model = Model(number(profile["fixed_x_mm"], "fixed X"), p)
+    axial_direction = profile.get("axial_direction", 1)
+    if type(axial_direction) is not int or axial_direction not in (-1, 1):
+        raise ValueError("invalid calibration axial direction")
+    model = Model(number(profile["fixed_x_mm"], "fixed X"), p, axial_direction)
     if p[9] <= 0 or p[10] < 0 or model.radius(LENGTH-COLLAR) <= 0:
         raise ValueError("invalid fitted radius/taper")
     if np.max(np.abs(p[2:4])) > .2 or np.max(np.abs(p[7:9])) > .15:
@@ -149,6 +152,7 @@ class Crown:
         self.frame = model.frame
         self.origin = model.shaft_origin
         self.vertical = self.frame[2]
+        self.machine_signs = np.array([model.axial_direction, 1, 1, model.axial_direction])
 
     def point(self, s, phi, h):
         phi_rad = math.radians(phi % 360)
@@ -172,11 +176,12 @@ class Crown:
         t = s-COLLAR
         local = self.model.center + t*self.w + (self.model.radius(t)+h)*v
         xyz = self.origin + rotate_local(local, a_deg) @ self.frame.T
-        return np.array([*xyz, a_deg])
+        return np.array([*xyz, a_deg]) * self.machine_signs
 
     def material(self, xyza):
         """Inverse mapping of the recorded actual G-code endpoints."""
-        xyz = self.model.unrotate(np.asarray(xyza)[:, :4]) - self.model.center
+        canonical = np.asarray(xyza)[:, :4] * self.machine_signs
+        xyz = self.model.unrotate(canonical) - self.model.center
         return np.column_stack((xyz @ self.w + COLLAR, xyz @ self.b, xyz @ self.n))
 
 
@@ -304,7 +309,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0):
             # winding, choose nearest equivalent start for travel only.
             initial = crown.point(*path[0],nozzle_h)
             reference = prev[3] if prev is not None else limits.initial_a
-            shift = 360*round((reference-initial[3])/360)
+            shift = model.axial_direction * 360*round((reference-initial[3])/360)
             path = [(s,a+shift) for s,a in path]
             start = crown.point(*path[0],nozzle_h)
             if prev is None:

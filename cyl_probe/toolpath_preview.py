@@ -18,7 +18,10 @@ MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
 
 
 def fingerprint(model):
-    raw = json.dumps([model.x, model.p.tolist()], separators=(",",":"), allow_nan=False)
+    fields = [model.x, model.p.tolist()]
+    if model.axial_direction != 1:
+        fields.append(model.axial_direction)
+    raw = json.dumps(fields, separators=(",",":"), allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

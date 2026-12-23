@@ -48,9 +48,9 @@ def test_plan_supports_negative_x_axis():
     forward=list(nominal_plan((235,25,107),1))
     reverse=list(nominal_plan((235,25,107),-1))
     assert reverse[0][0] == pytest.approx(247.5)
-    assert reverse[8][0] == pytest.approx(245.)
-    assert reverse[16][0] == pytest.approx(240.)
-    assert reverse[24][0] == pytest.approx(235.)
+    assert reverse[5][0] == pytest.approx(245.)
+    assert reverse[10][0] == pytest.approx(240.)
+    assert reverse[15][0] == pytest.approx(235.)
     assert all(p[1:] == q[1:] for p,q in zip(forward,reverse))
     with pytest.raises(ValueError,match="-1 or 1"):
         list(nominal_plan((235,25,107),0))
@@ -59,12 +59,12 @@ def test_plan_supports_negative_x_axis():
 def test_plan_accepts_other_cylinder_shapes():
     points=list(nominal_plan((20,30,80),-1,radius=40,collar_length=20,
                              taper_length=100,taper_angle=10))
-    assert len(points)==252
+    assert len(points)==180
     # The added outer collar station is followed by the previous stations.
     assert points[0][0]==pytest.approx(20+50/3)
-    assert points[7][0]==pytest.approx(20+40/3)
-    assert points[21][0]==pytest.approx(20)
-    assert points[24][2]==pytest.approx(120.)
+    assert points[5][0]==pytest.approx(20+40/3)
+    assert points[15][0]==pytest.approx(20)
+    assert points[17][2]==pytest.approx(120.)
     with pytest.raises(ValueError,match="cylinder shape"):
         list(nominal_plan((0,0,0),radius=20,taper_length=200,taper_angle=10))
 
@@ -392,7 +392,7 @@ def test_unset_and_runtime_update():
         TRANSITION_X=115,SHAFT_Y=150,SHAFT_Z=75,X_MIN=90,X_MAX=320,
         Y_MIN=110,Y_MAX=190,CLEARANCE_Z=145,SAFE_MIN_Z=100,MAX_PROBE_TRAVEL=45))
     s._validate_settings(s.settings,complete=True)
-    assert len(s.points)==252 and s.cold_probe
+    assert len(s.points)==180 and s.cold_probe
     old=dict(s.settings)
     with pytest.raises(RuntimeError,match="must be less"):
         s.configure(SetupCommand(X_MIN=400))
@@ -480,13 +480,13 @@ def test_dry_run_reports_extremes_without_moving():
     th=SimpleNamespace(get_status=lambda t:dict(
         axis_minimum=(0,0,-8,0),axis_maximum=(350,359,330,0)))
     probe=SimpleNamespace(get_offsets=lambda:(0.,0.,0.))
-    s.printer=SimpleNamespace(lookup_object=lambda name: {
-        "probe":probe,"toolhead":th}[name],
+    s.printer=SimpleNamespace(lookup_object=lambda name,default=None: {
+        "probe":probe,"toolhead":th}.get(name,default),
         get_reactor=lambda:SimpleNamespace(monotonic=lambda:0.))
     cmd=FakeCommand()
     s.dry_run(cmd)
     report=cmd.messages[-1]
-    assert "NO MOTION; 252 points" in report
+    assert "NO MOTION; 180 points" in report
     assert "X_MIN: X20.000" in report
     assert "X_MAX: X232.500" in report
     assert "LOW_TRIGGER_END" in report and "rawZ=141.808" in report
@@ -504,9 +504,45 @@ def test_dry_run_identifies_out_of_travel_points():
     th=SimpleNamespace(get_status=lambda t:dict(
         axis_minimum=(0,0,-8,0),axis_maximum=(350,359,330,0)))
     probe=SimpleNamespace(get_offsets=lambda:(0.,0.,0.))
-    s.printer=SimpleNamespace(lookup_object=lambda name: {
-        "probe":probe,"toolhead":th}[name],
+    s.printer=SimpleNamespace(lookup_object=lambda name,default=None: {
+        "probe":probe,"toolhead":th}.get(name,default),
         get_reactor=lambda:SimpleNamespace(monotonic=lambda:0.))
     cmd=FakeCommand()
     s.dry_run(cmd)
     assert "28 points outside machine XYZ limits" in cmd.messages[-1]
+
+
+def test_intermediate_angles_add_a_sparse_validation_pass():
+    plan_args = ((227,25,108.531),-1)
+    plan = list(nominal_plan(*plan_args,y_min=12,y_max=35,intermediate_angles=True))
+    calibration = list(nominal_plan(*plan_args,y_min=12,y_max=35))
+    assert plan[:180] == calibration
+    assert len(plan) == 216
+    assert {p[3] for p in plan[180:]} == {45,135,225,315}
+    calibration_xyz = {p[:3] for p in calibration}
+    for angle in (45,135,225,315):
+        section = [p for p in plan[180:] if p[3] == angle]
+        assert len(section) == 9
+        assert len({p[0] for p in section}) == 3
+        assert all(p[:3] in calibration_xyz for p in section)
+
+
+def test_fit_holds_out_intermediate_angles_for_reverse_x():
+    import json
+    from cyl_probe.fixtures import synthetic
+
+    truth, points = synthetic()
+    s = object.__new__(CylProbeScan)
+    s.transition_x,s.shaft_y,s.shaft_z = -115.,150.,75.
+    s.axial_direction = -1
+    extra = [(angle, truth.point(50,angle,angle)) for angle in (45,135,225,315)]
+    s.rows = (points * [-1,1,1,-1]).tolist()
+    s.rows.extend((-point[0],point[1],point[2],-angle) for angle,point in extra)
+    cmd = FakeCommand(HOLDOUT_INTERMEDIATE=1)
+    s.fit_scan(cmd)
+    report = json.loads(cmd.messages[-1].split("\n",1)[1])
+    assert report["sample_count"] == len(points)
+    holdout = report["intermediate_angle_holdout"]
+    assert holdout["sample_count"] == len(extra)
+    assert holdout["angles_deg"] == [45,135,225,315]
+    assert holdout["max_abs_mm"] < .02

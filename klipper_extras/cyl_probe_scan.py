@@ -30,13 +30,16 @@ class LegacyBound:
         self.session.z_position = value
 TAPER_STATION_FRACTIONS = (0., 5./215., 30./215., 75./215., 135./215., 200./215.)
 ANGLES = (0., 90., 180., 270.)
+INTERMEDIATE_ANGLES = (45., 135., 225., 315.)
+VALIDATION_STATIONS = (1, 6, 8)
 FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
 PROBE_XY_TOLERANCE = .02
 A_POSITION_TOLERANCE = .002
 
 
 def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
-                 taper_length=215., taper_angle=5., y_min=None,y_max=None):
+                 taper_length=215., taper_angle=5., y_min=None,y_max=None,
+                 intermediate_angles=False):
     x,y,z = center
     if axial_direction not in (-1, 1):
         raise ValueError("axial_direction must be -1 or 1")
@@ -51,8 +54,11 @@ def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
     stations=(-5.*collar_length/6.,-2.*collar_length/3.,
               -collar_length/3.,0.) + tuple(
         f*taper_length for f in TAPER_STATION_FRACTIONS[1:])
-    for a in ANGLES:
-        for t in stations:
+    angles = ANGLES + INTERMEDIATE_ANGLES if intermediate_angles else ANGLES
+    for a in angles:
+        station_indices = VALIDATION_STATIONS if a in INTERMEDIATE_ANGLES else range(len(stations))
+        for index in station_indices:
+            t = stations[index]
             r = radius - math.tan(math.radians(taper_angle))*max(0.,t)
             f_min=(-.5 if y_min is None else max(-.5,(y_min-y)/r))
             f_max=(.5 if y_max is None else min(.5,(y_max-y)/r))
@@ -60,7 +66,9 @@ def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
                 raise ValueError("Y bounds leave no transverse probe coverage")
             fractions=(FRACTIONS if f_min<=-.5 and f_max>=.5 else
                        tuple(f_min+i*(f_max-f_min)/6. for i in range(7)))
-            for f in fractions:
+            transverse = (0, 3, 6) if a in INTERMEDIATE_ANGLES else (0, 2, 3, 4, 6)
+            for i in transverse:
+                f = fractions[i]
                 yield (x+axial_direction*t,y+r*f,z+r*math.sqrt(1-f*f),a)
 
 
@@ -141,7 +149,8 @@ class CylProbeScan:
     )
     INTS = (("axial_direction",1),)
     BOOLS = (("point_only",True),("fixture_installed",False),
-             ("cold_probe",True),("allow_fixture_g28",False))
+             ("cold_probe",True),("allow_fixture_g28",False),
+             ("intermediate_angles",False))
     BLOCKED = ("G28","QUAD_GANTRY_LEVEL","BED_MESH_CALIBRATE",
                "BED_MESH_PROFILE","PRINT_START","PRINT_END",
                "PROBE","PROBE_ACCURACY","PROBE_CALIBRATE")
@@ -225,7 +234,7 @@ class CylProbeScan:
         self.points=[] if self.point_only or None in center else list(
             nominal_plan(center,self.axial_direction,self.radius,
                          self.collar_length,self.taper_length,self.taper_angle,
-                         self.ymin,self.ymax))
+                         self.ymin,self.ymax,self.intermediate_angles))
 
     def configure(self,gcmd):
         if self.armed:
@@ -338,6 +347,8 @@ class CylProbeScan:
             rotary = self.printer.lookup_object("manual_stepper "+self.rotary_name)
             self.rotary = rotary
             if isinstance(helper, LegacyBound):
+                if self.intermediate_angles:
+                    raise ValueError("Intermediate angles require native rotary registration")
                 if (type(rotary).__name__ != "ManualStepper"
                     or git_blob(inspect.getfile(type(rotary))) != LEGACY_ROTARY_BLOB):
                     raise ValueError("Unreviewed legacy manual_stepper")
@@ -416,7 +427,7 @@ class CylProbeScan:
         if rotary is not None:
             if self.legacy_rotary and not (-.002 <= p[idx] <= 270.002):
                 raise ValueError("Legacy rotary must remain in approved 0..270 degree arc")
-            for a in ANGLES:
+            for a in sorted({point[3] for point in self.points}):
                 lo,hi = getattr(rotary,"pos_min",None),getattr(rotary,"pos_max",None)
                 if ((lo is not None and a < lo) or (hi is not None and a > hi)):
                     raise ValueError("Scan A outside configured rotary limits")
@@ -461,7 +472,9 @@ class CylProbeScan:
             approach_zs=[self._approach_z(p,zoff) for p in self.points]
             low=min(endpoints,key=lambda row:row[1])
             high=max(endpoints,key=lambda row:row[2])
-            lines=["CYL_DRY_RUN: NO MOTION; %d points; angles 0..270 deg"%len(self.points),
+            angles=sorted({point[3] for point in self.points})
+            lines=["CYL_DRY_RUN: NO MOTION; %d points; angles %s deg"%
+                   (len(self.points),", ".join("%g"%a for a in angles)),
                    "Configured clearance Z=%.3f; probe offset Z=%.3f; window=%.3f"%
                    (self.clearance,zoff,self.window),
                    "Per-point conformal approach Z range=[%.3f, %.3f]; configured margin above accepted window=%.3f"%
@@ -488,6 +501,12 @@ class CylProbeScan:
                         and self.clearance<=amax[2]):
                     outside_machine+=1
             issues=[]
+            rotary=self.printer.lookup_object("manual_stepper "+self.rotary_name,None)
+            a_min=getattr(rotary,"pos_min",None)
+            a_max=getattr(rotary,"pos_max",None)
+            if ((a_min is not None and angles[0]<a_min)
+                or (a_max is not None and angles[-1]>a_max)):
+                issues.append("scan A outside configured rotary limits")
             if outside_config:
                 issues.append("%d points outside configured XY bounds"%outside_config)
             if outside_machine:
@@ -737,7 +756,22 @@ class CylProbeScan:
                 points[:,3]*=-1.
                 seed=seed.copy()
                 seed[0]*=-1.
-            _,report=fit(points,seed,max_rms,max_error)
+            if gcmd.get_int("HOLDOUT_INTERMEDIATE",0,minval=0,maxval=1):
+                # Compare intermediate angles to the cardinal-angle fit before
+                # allowing those samples to influence the geometry.
+                held_out=np.isin(np.abs(points[:,3]),INTERMEDIATE_ANGLES)
+                if not held_out.any():
+                    raise ValueError("No intermediate-angle samples to validate")
+                model,report=fit(points[~held_out],seed,max_rms,max_error)
+                errors=model.residuals(points[held_out])
+                report["intermediate_angle_holdout"]={
+                    "sample_count":int(held_out.sum()),
+                    "angles_deg":np.unique(np.abs(points[held_out,3])).tolist(),
+                    "rms_mm":float(np.sqrt(np.mean(errors**2))),
+                    "max_abs_mm":float(np.max(np.abs(errors))),
+                }
+            else:
+                _,report=fit(points,seed,max_rms,max_error)
             if report_direction == -1:
                 for key in ("shaft_origin_mm","transition_center_a0_mm",
                             "shaft_direction","mandrel_direction_a0"):

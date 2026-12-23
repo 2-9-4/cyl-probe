@@ -39,6 +39,23 @@ configuration. For a real diagnostic job supply your own reviewed X/Y/Z/A
 ranges, clearance Z, initial physical A, speed limits, filament and
 retraction values. All output files must not already exist.
 
+## Use a printer scan
+
+Save the `CYL_SCAN_DUMP` CSV, then fit it in a terminal from the checkout.
+Use the runtime shaft seed reported by `CYL_CONFIG_SHOW`, in machine
+coordinates, and set `--axial-direction -1` when the narrow end points
+toward machine −X. For example, the fit command template is:
+
+```sh
+python -m cyl_probe fit scan.csv --seed-center X Y Z --axial-direction -1 --output scan-profile.json
+```
+
+Replace X, Y and Z with the seed values. Use this JSON as `--profile`
+for compilation and for independent preview. The offline profile stores
+its fit parameters in the canonical +X frame and records the mapping
+back to physical machine X and A. Use physical machine coordinates and
+angles in the limits JSON. The console `CYL_FIT` report is for inspection.
+
 ## Wire contract
 
 A JSON object with `schema: "cylpath-v1"`, `surface` (s_start_mm,
@@ -96,9 +113,7 @@ and surface-space planner still require physical qualification.
 
 ## Updated Klipper
 
-User reports upgrading to Klipper 0.14-series (exact revision unknown).
-Do not assume this alone proves the extra-axis or bounded probe APIs.
-Before printing capture:
+See [COMMISSIONING.md](COMMISSIONING.md) for the Klipper revision tested for bounded probing. Rotary deposition still needs hardware qualification. Record the running revisions before testing motion:
 
 ```bash
 git -C ~/klipper describe --always --tags --dirty

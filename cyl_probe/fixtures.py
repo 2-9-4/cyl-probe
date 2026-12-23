@@ -5,6 +5,7 @@ from .geometry import Model, NOMINAL_TAPER
 STATIONS = (-12.5, -10., -5., 0., 5., 30., 75., 135., 200.)
 ANGLES = (0.,90.,180.,270.)
 FRACTIONS = (-.50,-.33,-.17,0.,.17,.33,.50)
+PLAN_FRACTIONS = (-.50,-.17,0.,.17,.50)
 
 
 def plan(seed):
@@ -13,7 +14,7 @@ def plan(seed):
     for a in ANGLES:
         for t in STATIONS:
             r = 60-NOMINAL_TAPER*max(0,t)
-            for f in FRACTIONS:
+            for f in PLAN_FRACTIONS:
                 dy = r*f
                 yield (x+t,y+dy,z+np.sqrt(r*r-dy*dy),a)
 

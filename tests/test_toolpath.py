@@ -99,6 +99,26 @@ def test_seam_never_reverses_full_turn():
             assert abs(b.axes[3]-a.axes[3]) <= 3
 
 
+def test_reverse_x_profile_compiles_and_previews_physical_coordinates():
+    forward = concentric()
+    profile = dict(forward.describe(),schema_version=1,status="diagnostic_only",
+                   axial_direction=-1)
+    model = model_from_profile(profile)
+    limits = example_limits()
+    limits["x"] = [-400,0]
+    limits["initial_a_deg"] = 350
+    text,model = compiled(document(layers=1),model,limits)
+    records = parse_gcode(text,model)
+    printed = [r.axes for r in records if r.kind=="print"]
+    assert all(v[0] == pytest.approx(-130) for v in printed)
+    first_print = next(i for i,r in enumerate(records) if r.kind=="print")
+    assert records[first_print-1].axes[3] == pytest.approx(360)
+    assert printed[-1][3] == pytest.approx(0)
+    np.testing.assert_allclose(Crown(model).material(printed)[:,0],30)
+    with pytest.raises(ValueError,match="calibration mismatch"):
+        parse_gcode(text,forward)
+
+
 def test_profile_mismatch_limits_and_unsafe_records():
     text,m=compiled()
     with pytest.raises(ValueError,match="calibration mismatch"):

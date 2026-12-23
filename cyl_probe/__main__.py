@@ -33,6 +33,8 @@ def main():
             q.add_argument("csv")
             q.add_argument("--max-rms",type=float,default=.10)
             q.add_argument("--max-error",type=float,default=.30)
+            q.add_argument("--axial-direction",type=int,choices=(-1,1),default=1,
+                           help="machine X direction from the collar to the narrow end")
         q.add_argument("--seed-center",type=float,nargs=3,
                        required=cmd!="simulate",default=[115,150,75])
         q.add_argument("--output",required=True,type=Path)
@@ -84,7 +86,13 @@ def main():
             write_csv(args.output,plan(args.seed_center),["x","y","predicted_z","a"])
             print("Nominal dry plan only; NOT safe motion coordinates.")
         else:
-            _,report = fit(read_csv(args.csv),args.seed_center,args.max_rms,args.max_error)
+            points = read_csv(args.csv)
+            seed = np.array(args.seed_center)
+            # Store canonical fit parameters and the mapping back to machine XYZA.
+            points[:, [0, 3]] *= args.axial_direction
+            seed[0] *= args.axial_direction
+            _,report = fit(points,seed,args.max_rms,args.max_error)
+            report["axial_direction"] = args.axial_direction
             payload = json.dumps(report,indent=2,allow_nan=False)
             print(payload)
             if report["status"] == "rejected":
