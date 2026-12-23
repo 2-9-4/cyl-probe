@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .calibration import fit_machine
+from .print_export import executable_gcode
 from .toolpath import Process, compile_job, job_from_dict, limits_from_dict, model_from_profile, number, read_object
 from .toolpath_preview import fingerprint, html_from_data, preview_data
 from .web_page import PAGE
@@ -66,15 +67,16 @@ class Moonraker:
                       limit_accel=scanner["a_accel"])
         extruder = fields("extruder","nozzle_diameter filament_diameter max_extrude_cross_section "
                          "max_extrude_only_distance max_extrude_only_velocity max_extrude_only_accel "
-                         "instantaneous_corner_velocity")
+                         "instantaneous_corner_velocity min_extrude_temp max_temp")
         return dict(printer=printer,extruder=extruder,rotary=rotary,
+                    bed=fields("heater_bed","max_temp") if "heater_bed" in config else {},
                     xyz_limits=list(zip(head["axis_minimum"][:3],head["axis_maximum"][:3])))
 
-    def upload(self, filename, gcode):
+    def upload(self, filename, gcode, directory="cyl-probe-dry-runs"):
         boundary = uuid4().hex
         fields = b"".join(
             f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
-            for key,value in (("root","gcodes"),("path","cyl-probe-dry-runs"),("print","false"))
+            for key,value in (("root","gcodes"),("path",directory),("print","false"))
         )
         file_header = (
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
@@ -236,8 +238,9 @@ def print_options(job, limits, options):
     optimize_order = options.get("optimize_order",False)
     if type(optimize_order) is not bool:
         raise ValueError("optimize_order must be true or false")
+    flow = value("flow_ratio",.01,2,value("flow_percent",1,200,100)/100)
     process = Process(
-        flow=value("flow_percent",1,200,100)/100,
+        flow=flow,
         max_flow=value("max_flow",.01,100),
         first_layer_speed=value("first_layer_speed",.1,300),
         first_layer_fan=first_fan,
@@ -336,11 +339,38 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 _,gcode,_,expected_profile = self.get_job(match[1])
                 length = int(self.headers.get("Content-Length","0"))
-                if length>1024:
+                if not 0<=length<=1024:
                     raise ValueError("Estimate settings too large")
                 options = json.loads(self.rfile.read(length) or b"{}")
                 return self.send_json(200,self.server.estimate(
                     gcode,expected_profile,options.get("a_junction_speed")))
+            match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload-print",self.path)
+            if match:
+                length = int(self.headers.get("Content-Length","0"))
+                if not 0<length<=1024:
+                    raise ValueError("Printable upload needs temperature settings")
+                options = json.loads(self.rfile.read(length))
+                filename,gcode,_,expected_profile = self.get_job(match[1])
+                server = self.server
+                moonraker = server.profiles.moonraker
+                settings = moonraker.planner_settings()
+                hotend = number(options.get("hotend"),"Hotend temperature",
+                                settings["extruder"]["min_extrude_temp"],
+                                settings["extruder"]["max_temp"])
+                bed = number(options.get("bed",0),"Bed temperature",0,
+                             settings["bed"].get("max_temp",0))
+                junction = number(options.get("junction",1),"A junction speed",0,100)
+                report = server.estimate(gcode,expected_profile,junction)
+                if report["stock_rejections"]:
+                    raise ValueError("Klipper rejected moves in this job. Review the estimate.")
+                profile,_ = server.profiles.current()
+                model = model_from_profile(profile)
+                if fingerprint(model) != expected_profile:
+                    raise ValueError("The active profile changed. Compile the cylinder path again.")
+                output = executable_gcode(gcode.decode(),model,hotend,bed,junction)
+                path = moonraker.upload(filename.replace(".dry.gcode",".gcode"),
+                                       output.encode(),"cyl-probe-prints")
+                return self.send_json(200,{"path":path})
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload",self.path)
             if match:
                 filename,gcode,_,expected_profile = self.get_job(match[1])

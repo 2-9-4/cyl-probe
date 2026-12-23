@@ -203,6 +203,8 @@ class CylProbeScan:
         self.index = 0
         self.armed = False
         self.test_passed = False
+        self.print_armed = False
+        self.print_corner = None
         self.watched_enables = set()
         self.fault = None
         for event in ("klippy:shutdown","stepper_enable:motor_off",
@@ -216,7 +218,8 @@ class CylProbeScan:
             ("CYL_HOME",self.home),
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
             ("CYL_SCAN_DUMP",self.dump),("CYL_SCAN_LOAD",self.load_scan),
-            ("CYL_FIT",self.fit_scan)):
+            ("CYL_FIT",self.fit_scan),("CYL_PRINT_ARM",self.print_arm),
+            ("CYL_PRINT_BEGIN",self.print_begin),("CYL_PRINT_END",self.print_end)):
             self.gcode.register_command(name,func)
 
     def _validate_settings(self, values, complete=False):
@@ -335,6 +338,70 @@ class CylProbeScan:
                     return old(gcmd)
                 self.gcode.register_command(name,guard)
 
+        cancel = self.gcode.register_command("CANCEL_PRINT",None)
+        if cancel is not None:
+            self.gcode.register_command("CANCEL_PRINT",lambda gcmd: self._print_cancel(gcmd,cancel))
+        for name in ("PAUSE","RESUME"):
+            ordinary = self.gcode.register_command(name,None)
+            if ordinary is not None:
+                def pause_or_resume(gcmd,ordinary=ordinary,name=name):
+                    if self.print_corner is None:
+                        return ordinary(gcmd)
+                    native = self.printer.lookup_object("pause_resume")
+                    return getattr(native,"cmd_"+name)(gcmd)
+                self.gcode.register_command(name,pause_or_resume)
+
+    def print_arm(self,gcmd):
+        if self.print_corner is not None or self.armed or not self.fixture_installed:
+            raise gcmd.error("Finish the current job or scan and declare the rotary fixture")
+        if gcmd.get_int("CONFIRM",0) != 1:
+            raise gcmd.error("CONFIRM=1 confirms the physical A reference and reviewed print route")
+        self.print_armed = True
+        gcmd.respond_info("Rotary print armed for one start")
+
+    def print_begin(self,gcmd):
+        if not self.print_armed or self.print_corner is not None:
+            raise gcmd.error("Prepare the fixture and run CYL_PRINT_ARM CONFIRM=1 first")
+        self.print_armed = False
+        try:
+            th,_,_,idx,_,_ = self._objects()
+            if self.legacy_rotary or self.point_only or not self.fixture_installed or self.armed:
+                raise ValueError("Print requires native A, installed fixture and disarmed scanner")
+            position,_ = self._state(th,idx)
+            z = gcmd.get_float("Z")
+            a = gcmd.get_float("A")
+            corner = gcmd.get_float("JUNCTION",minval=0.,maxval=100.)
+            if not all(map(math.isfinite,(z,a,corner))):
+                raise ValueError("Invalid rotary start parameters")
+            if abs(position[2]-z)>.02 or abs(position[idx]-a)>.002:
+                raise ValueError("Stage at job clearance Z%.3f and physically indexed A%.3f"%(z,a))
+            movement = self.printer.lookup_object("gcode_move")
+            if any(abs(movement.base_position[i])>1e-6 for i in (0,1,2,idx)):
+                raise ValueError("Clear XYZ and A coordinate offsets")
+            mesh = self.printer.lookup_object("bed_mesh",None)
+            if mesh is not None and mesh.get_mesh() is not None:
+                raise ValueError("Clear the flat bed mesh before starting")
+            self._watch_motors(th)
+        except (ValueError,AttributeError,IndexError) as error:
+            raise gcmd.error(str(error))
+        self.print_corner = (self.rotary,self.rotary.instant_corner_v)
+        self.rotary.instant_corner_v = corner
+        self.gcode.run_script_from_command("M220 S100\nM221 S100")
+
+    def print_end(self,gcmd):
+        self.gcode.run_script_from_command("M400\nTURN_OFF_HEATERS\nM107")
+        if self.print_corner is not None:
+            rotary,corner = self.print_corner
+            rotary.instant_corner_v = corner
+            self.print_corner = None
+        self.print_armed = False
+
+    def _print_cancel(self,gcmd,ordinary):
+        if self.print_corner is None:
+            return ordinary(gcmd)
+        self.printer.lookup_object("pause_resume").cmd_CANCEL_PRINT(gcmd)
+        self.print_end(gcmd)
+
     def _cold_check(self):
         if not self.cold_probe:
             return
@@ -350,6 +417,7 @@ class CylProbeScan:
 
     def invalidate(self,*args):
         self.armed = False
+        self.print_armed = False
         self.fault = "Homing, shutdown, disconnect or motor-off event"
 
     def _motor_state(self, print_time, enabled):
@@ -557,6 +625,9 @@ class CylProbeScan:
         gcmd.respond_info("\n".join(lines))
 
     def arm(self,gcmd):
+        if self.print_corner is not None:
+            raise gcmd.error("Finish the rotary print before arming the scanner")
+        self.print_armed = False
         self.armed = False
         if gcmd.get_int("CONFIRM",0) != 1:
             raise gcmd.error("CONFIRM=1 asserts physical A index zero and reviewed clearance/envelope")
@@ -579,6 +650,8 @@ class CylProbeScan:
 
     def home(self,gcmd):
         """Run the owner-reviewed installed-fixture route and one point test."""
+        if self.print_corner is not None:
+            raise gcmd.error("Finish the rotary print before homing")
         if gcmd.get_int("CONFIRM",0,minval=0,maxval=1) != 1:
             raise gcmd.error("Use CYL_HOME CONFIRM=1 EXPECTED_Z=<contact Z> after inspecting the fixture")
         try:

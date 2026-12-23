@@ -64,6 +64,7 @@ PAGE = """<!doctype html>
         <fieldset>
           <legend>Flow and part cooling</legend>
           <div class="settings">
+            <label>Filament flow ratio<input name="flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Uses flow % if blank"></label>
             <label>Flow (%)<input name="flow_percent" type="number" min="1" max="200" step="any" placeholder="100"></label>
             <label>Max volumetric flow (mm³/s)<input name="max_flow" type="number" min="0.01" max="100" step="any" placeholder="No cap"></label>
             <label>First-layer fan (%)<input name="first_layer_fan" type="number" min="0" max="100" step="any" placeholder="Later-layer fan"></label>
@@ -91,6 +92,15 @@ PAGE = """<!doctype html>
       <a id="download">Download G-code</a>
     </div>
     <p id="audit" role="status"></p>
+    <fieldset>
+      <legend>Printable upload</legend>
+      <div class="controls">
+        <label>Hotend (°C)<input id="hotend" type="number" min="1" step="any"></label>
+        <label>Bed (°C)<input id="bed" type="number" min="0" step="any" value="0"></label>
+        <button id="uploadPrint" type="button">Upload printable G-code</button>
+      </div>
+      <p>Stage at full clearance with A physically indexed. Review the route and run CYL_PRINT_ARM CONFIRM=1 before starting the file in your printer dashboard.</p>
+    </fieldset>
     <p>Upload stores the commented G-code in Moonraker.</p>
   </section>
   <iframe id="preview" title="Toolpath preview" hidden></iframe>
@@ -229,6 +239,26 @@ el("upload").addEventListener("click", async () => {
     el("status").textContent = err.message;
   } finally {
     el("upload").disabled = false;
+  }
+});
+el("uploadPrint").addEventListener("click", async () => {
+  const selectedJob = job;
+  if (!el("hotend").value || !el("hotend").reportValidity() || !el("bed").reportValidity()) {
+    el("status").textContent = "Enter a hotend temperature and a valid bed temperature.";
+    return;
+  }
+  el("uploadPrint").disabled = true;
+  el("status").textContent = "Checking Klipper moves and preparing printable G-code…";
+  try {
+    const corner = el("compile").elements.namedItem("a_junction_speed").value;
+    const data = await request(selectedJob + "/upload-print", {method: "POST",
+      body: JSON.stringify({hotend: Number(el("hotend").value), bed: Number(el("bed").value),
+                            junction: corner === "" ? 1 : Number(corner)})});
+    if (job === selectedJob) el("status").textContent = "Uploaded " + data.path;
+  } catch (err) {
+    if (job === selectedJob) el("status").textContent = err.message;
+  } finally {
+    el("uploadPrint").disabled = false;
   }
 });
 </script>

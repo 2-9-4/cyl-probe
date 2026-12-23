@@ -261,3 +261,32 @@ Before considering a complete shell:
 
 Keep the full toolpath in the commented dialect until those gates are
 satisfied. A planner pass alone leaves all physical gates open.
+
+## Printable upload
+
+**Upload printable G-code** runs the stock planner audit with the chosen
+A junction speed and stores an executable file in Moonraker's
+`cyl-probe-prints` directory. Start it from the printer dashboard after
+preparing the fixture. Hotend and bed temperatures apply when the file
+starts. A bed target of zero leaves the bed heater off. The filament
+flow ratio takes precedence over the percentage field and scales
+deposition without changing retraction and prime.
+
+Review the actual travel path and clearance before preparing the start.
+With the fixture installed, home using the reviewed fixture procedure,
+establish physical A zero against the scan reference, and register A.
+Stage at the displayed preview's first clearance Z and initial A, with a
+clear XY approach from the current position. Run
+`CYL_PRINT_ARM CONFIRM=1` from the console, then start the uploaded file.
+Klipper checks homing, clearance Z, A position, offsets, mesh and motor
+enable before heating or moving. The arm is consumed on the first
+attempt. Layer cooling comes from the selected fan settings. The end of
+the program lifts to global clearance and cools the heaters and part
+fan. Cancel uses Klipper's native SD cancellation rather than a flat-bed
+park macro, then turns the heaters and fan off. If a fault interrupts
+the program, use `CYL_PRINT_END` to clear rotary print state after the
+printer is ready for commands. The job leaves A registered.
+
+The planner audit assumes the scan still matches the fixture and
+material. Review the initial approach, all travel and the abort position
+on the machine before arming, especially when local clearance is enabled.
