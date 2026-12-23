@@ -1,4 +1,4 @@
-# Hardware commissioning (staged clearance checked; probing not yet executed)
+# Hardware commissioning
 
 ## Printer review (2026-12-22)
 
@@ -38,4 +38,16 @@ The owner completed a 224 point scan after changing to a longer nozzle. Offline 
 
 The next planned scan adds one outer collar station at X232.5 for the current X220 transition and 15 mm collar, increasing the plan from 224 to 252 points. This is a software plan update only; X232.5 and its A-swept transverse samples have not been physically reviewed. Run CYL_DRY_RUN and inspect the point list and full swept envelope before scanning. Each point also uses a 5 mm conformal approach margin above the high edge of its accepted probe window. The native one-sample probe call and vertical return to full clearance remain synchronized. The Tap activation script has no unconditional dwell; it only waits if temperature thresholds are exceeded, while scanner cold checks require heaters off and <=40 C. No explicit post-contact G4 was found in the scanner. Apparent pause can include the vertical retract to clearance at configured z_speed.
 
-The experimental bounded probe primitive and scanner are now implemented; see FIRST_TEST.md. Next engineering task: review the exact installed Klipper revision and perform operator-controlled point and no-trigger tests. Require an explicit swept envelope and per-point lower bound; retract to safe clearance before moving XY or A. Abort on failed probe, shutdown, loss of homing, stale angle, or unexpected measurement. Do not silently continue. Keep actual machine configurations out of version control unless intentionally sanitized.
+## Completed 252-point scan and validation
+
+The owner completed the 252-point scan. All rows were recovered from Moonraker console history and the buffered diagnostic was reproduced offline. The fit had rank 11, condition 336, and 84 collar and 168 taper samples. The fitted collar radius was 60.370 mm, the taper was 4.895°, and the in-sample residual was 0.0513 mm RMS and 0.1154 mm maximum. Use this as the initial geometry for offline transform development.
+
+Refitting nine times, each time withholding one whole axial station across all four A angles, produced a pooled 0.0564 mm RMS and 0.1347 mm maximum radial prediction error. The maximum meets the initial 0.15 mm target and the RMS exceeds the 0.05 mm target. This checks axial prediction within one scan. Intermediate A angles, repeatability after rehoming or remounting, independent diameter and indicator runout, and the actual first-layer gap still need validation.
+
+Mean signed residuals at A=0°, 90°, 180°, 270° were −0.051, +0.040, −0.039, and +0.036 mm. A trial correction proportional to cos(2A), fitted separately in each training fold, reduced the pooled held-out axial RMS to 0.0392 mm. The same four A angles were present in each training fold, and sin(2A) is zero at all four. The result motivates checking intermediate angles before adopting a periodic correction. Repeat a few original points in a different A order to check whether the pattern follows angle or scan sequence.
+
+The 252-point scan took 16 min 18 s from the first to the last recorded point, including gaps between batches. Median time between point responses was 3.17 s and ranged by station from about 2.75 s near the collar to 5.69 s near the narrow end. The current scan travels to full clearance between points.
+
+An offline replay keeping both Y endpoints and the three central samples at all nine stations used 180 points. Against the 72 omitted points it gave 0.0511 mm RMS and 0.1080 mm maximum, with fitted radius and taper shifting by +0.018 mm and +0.002°. A six-station replay with five Y points per station retained two collar stations and the existing farthest taper station. It used 120 points and gave 0.0529 mm RMS and 0.1165 mm maximum against omitted points, with radius and taper shifting by +0.023 mm and +0.001°. The three-Y-point replay across all nine stations shifted the fitted radius by −0.149 mm despite similar residuals. Keep five transverse samples in the first shorter-plan trial. The replays share the original scan's systematic errors and sampling angles.
+
+For the next operator-reviewed validation, use a small fixed set at 45°, 135°, 225°, and 315°, spanning the collar, mid-taper and narrow end, plus a few repeats at the original angles. Use the fit to propose locations and contact heights offline, and review the swept path and miss-safe endpoints before probing. Compare those new samples against the existing fit without refitting first. A shorter fixed scan and separate validation set can be evaluated before adding live adaptive point selection. The analysis used read-only printer access and made no scanner or configuration changes.
