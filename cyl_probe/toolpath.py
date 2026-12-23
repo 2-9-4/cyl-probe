@@ -118,6 +118,15 @@ class Limits:
     initial_a: float
 
 
+@dataclass(frozen=True)
+class Process:
+    flow: float = 1.
+    max_flow: float | None = None
+    first_layer_speed: float | None = None
+    first_layer_fan: float | None = None
+    fan: float | None = None
+
+
 def limits_from_dict(doc):
     axes = []
     for name in "xyza":
@@ -258,7 +267,8 @@ def check_design(job, model, radius_tolerance):
             raise ValueError("design surface and measured mandrel disagree; correct radius/taper or S offset")
 
 
-def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVES):
+def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVES,
+                process=Process()):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
@@ -280,7 +290,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
              ";DRY G90", ";DRY M83"]
     area = math.pi*(limits.filament/2)**2
     # Rounded-rectangle bead section (width >= height).
-    bead_area = job.height*(job.width-job.height)+math.pi*(job.height/2)**2
+    bead_area = (job.height*(job.width-job.height)+math.pi*(job.height/2)**2)*process.flow
     prev = None
     moves = 0
 
@@ -316,6 +326,12 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
 
     printed_path = False
     for layer in range(1, job.layers+1):
+        surface_speed = ((process.first_layer_speed or job.speed)
+                         if layer==1 else job.speed)
+        fan = process.first_layer_fan if layer==1 and process.first_layer_fan is not None else process.fan
+        if fan is not None:
+            pwm = round(fan*255/100)
+            lines.append(f";DRY M106 S{pwm} ; layer={layer}")
         nozzle_h = layer*job.height
         bead_h = (layer-.5)*job.height
         for path in job.paths:
@@ -349,17 +365,21 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
                     xyz = math.dist(target[:3],prev[:3])
                     da = abs(target[3]-prev[3])
                     dz = abs(target[2]-prev[2])
-                    seconds = max(length/job.speed,xyz/limits.xyz_speed,da/limits.a_speed,dz/limits.z_speed)
+                    volume = length*bead_area
+                    seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
+                                  dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
                     # Candidate stock-Klipper timing only; pure rotary
                     # extrusion/lookahead/PA are intentionally unqualified.
-                    distance = xyz if xyz > 1e-8 else da
+                    distance = xyz if xyz >= 1e-9 else max(da,volume/area)
                     if distance <= 1e-8:
                         raise ValueError("material segment maps to no machine motion")
-                    emit(target,length*bead_area/area,60*distance/seconds,layer,"print")
+                    emit(target,volume/area,60*distance/seconds,layer,"print")
             printed_path = True
     v = prev.copy(); v[2] = limits.safe_z
     if limits.retract:
         emit(prev,-limits.retract,60*limits.retract_speed,job.layers,"retract")
     travel(v,job.layers)
+    if process.fan is not None or process.first_layer_fan is not None:
+        lines.append(";DRY M107")
     lines.append("; END DRY RUN")
     return "\n".join(lines)+"\n"

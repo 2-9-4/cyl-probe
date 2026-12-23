@@ -70,6 +70,25 @@ the path and select **Download G-code** or **Upload dry-run G-code to
 printer**. Upload stores the fully commented output in Moonraker under
 `cyl-probe-dry-runs/`. The service does not submit a print command.
 
+The speed fields apply to this preview job. Blank fields use the file's
+surface speed and layer count or the server's diagnostic XY, Z and A
+speed defaults. A first-layer speed overrides the general surface speed
+for layer one. Flow percentage scales deposition E without changing
+retraction or prime. The optional volumetric cap reduces deposition
+feed where the modeled material flow would exceed it. First and later
+fan settings emit commented layer fan commands and a final fan-off
+command. With only the first-layer fan supplied, the fan is set to zero
+on later layers. The settings leave printer configuration intact.
+
+Feed-only time is calculated from emitted F values and their XYZ, A or
+E distances. The page breaks it down into deposition, Z, XY and rotary
+travel, and retract/prime. **Estimate with Klipper** runs offline lookahead
+with the installed planner and current reported machine limits. That
+estimate includes modeled acceleration, junctions and speed caps. Both
+estimates exclude heating and setup, and neither includes physical gap,
+flow or cooling validation. Adjusting job speeds preserves full
+clearance between distinct paths.
+
 The web service accepts cylinder paths up to 8 MiB and compiled jobs
 up to 300,000 move records. It compresses the HTML when the browser
 accepts gzip and preserves all move records for inspection and download.
@@ -86,7 +105,7 @@ same fit. If it changes between those actions, build the preview again.
 
 The user service unit in `deploy/cyl-probe-web.service` expects the repo
 at `~/cyl-probe`, the existing Klipper Python 3 environment with NumPy and
-SciPy, and a private diagnostic limits JSON at
+SciPy, the Klipper source checkout for optional lookahead, and a private diagnostic limits JSON at
 `~/cyl-probe-data/web-limits.json`. Start it with
 `systemctl --user enable --now cyl-probe-web.service` after linking the
 unit in `~/.config/systemd/user/` and reloading the user manager. Enable

@@ -20,7 +20,8 @@ def native_planner(klipper_tree, settings):
     klippy = klipper_tree.resolve() / "klippy"
     if not (klippy / "toolhead.py").is_file():
         raise ValueError("Choose a Klipper source checkout with --klipper-tree")
-    sys.path.insert(0,str(klippy))
+    if str(klippy) not in sys.path:
+        sys.path.insert(0,str(klippy))
     import toolhead
     from kinematics.corexy import CoreXYKinematics
     from kinematics.extruder import PrinterExtruder

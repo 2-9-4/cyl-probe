@@ -15,6 +15,7 @@ HEADER = "; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE"
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
                   + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)$")
+FAN = re.compile(r";DRY M106 S([0-9]{1,3}) ; layer=([0-9]{1,2})$")
 
 
 def fingerprint(model):
@@ -42,13 +43,26 @@ def parse_gcode(text, model):
     if lines[:len(expected)] != expected or lines[-1:] != ["; END DRY RUN"]:
         raise ValueError("unsupported dry-run dialect or calibration mismatch")
     records = []
-    for line in lines[len(expected):-1]:
+    next_layer = None
+    end = len(lines)-2 if lines[-2:-1] == [";DRY M107"] else len(lines)-1
+    for line in lines[len(expected):end]:
+        fan = FAN.fullmatch(line)
+        if fan:
+            pwm,layer = map(int,fan.groups())
+            previous_layer = records[-1].layer if records else 0
+            if pwm>255 or layer != previous_layer+1 or next_layer is not None:
+                raise ValueError("invalid layer cooling command")
+            next_layer = layer
+            continue
         m = MOVE.fullmatch(line)
         if not m:
             raise ValueError("unrecognized or executable G-code line")
         *values, layer, kind = m.groups()
         x,y,z,a,e,f = map(float,values)
         l = int(layer)
+        if next_layer is not None and next_layer != l:
+            raise ValueError("cooling command does not match the following layer")
+        next_layer = None
         if not all(map(math.isfinite,(x,y,z,a,e,f))) or f <= 0 or not 1 <= l <= 32:
             raise ValueError("invalid numeric G-code record")
         if (kind in ("start","travel") and e != 0) or (
@@ -68,6 +82,8 @@ def parse_gcode(text, model):
         records.append(Record(v,e,f,l,kind))
         if len(records) > MAX_MOVES:
             raise ValueError("preview move budget exceeded")
+    if next_layer is not None:
+        raise ValueError("cooling command has no following move")
     if not records or not any(r.kind=="print" for r in records):
         raise ValueError("no deposition records")
     return records
@@ -83,6 +99,24 @@ def preview_data(text,model):
     filament = sum(r.extrusion for r in records if r.kind=="print")
     kinds = [r.kind for r in records]
     printing = np.fromiter((kind=="print" for kind in kinds[1:]),dtype=bool)
+    travelling = np.fromiter((kind=="travel" for kind in kinds[1:]),dtype=bool)
+    xyz_delta = np.diff(xyz,axis=0)
+    xyz_distance = np.linalg.norm(xyz_delta,axis=1)
+    a_delta = np.abs(np.diff(physical[:,3]))
+    feed = np.fromiter((r.feed/60 for r in records[1:]),dtype=float)
+    extrusion = np.fromiter((r.extrusion for r in records[1:]),dtype=float)
+    distance = np.where(xyz_distance>=1e-9,xyz_distance,np.maximum(a_delta,np.abs(extrusion)))
+    seconds = distance/feed
+    timing = dict(
+        seconds=float(seconds.sum()),
+        deposition_seconds=float(seconds[printing].sum()),
+        z_travel_seconds=float(seconds[travelling & (xyz_delta[:,2]!=0)].sum()),
+        xy_travel_seconds=float(seconds[travelling & (xyz_delta[:,2]==0) & (a_delta==0)].sum()),
+        a_travel_seconds=float(seconds[travelling & (a_delta!=0)].sum()),
+        retract_prime_seconds=float(seconds[~(printing | travelling)].sum()),
+        z_travel_mm=float(np.abs(xyz_delta[travelling,2]).sum()),
+        peak_deposition_filament_mm_s=float(np.max(extrusion[printing]/seconds[printing])),
+    )
     # Chord estimate only, avoids implying exact planner timing.
     print_distance = float(np.linalg.norm(np.diff(material,axis=0)[printing],axis=1).sum())
     return dict(
@@ -90,16 +124,20 @@ def preview_data(text,model):
         layers=[r.layer for r in records], kinds=kinds,
         extrusion=[r.extrusion for r in records], feeds=[r.feed for r in records],
         radius=[float(model.radius(-15)),float(model.radius(215))],
-        summary=dict(moves=len(records), layers=records[-1].layer,
+        summary=dict(moves=len(records), layers=records[-1].layer, timing=timing,
                      filament_mm=round(filament,3), chord_length_mm=round(print_distance,3),
                      xyz_min=np.min(xyz,axis=0).tolist(),xyz_max=np.max(xyz,axis=0).tolist(),
                      a_min=float(np.min(physical[:,3])),a_max=float(np.max(physical[:,3]))))
 
 
 def render_html(text,model):
-    data = json.dumps(preview_data(text,model),separators=(",",":"),allow_nan=False)
+    return html_from_data(preview_data(text,model))
+
+
+def html_from_data(data):
+    encoded = json.dumps(data,separators=(",",":"),allow_nan=False)
     # Only numeric data and enumerated motion kinds are embedded.
-    return HTML.replace("__DATA__",data)
+    return HTML.replace("__DATA__",encoded)
 
 
 HTML = r"""<!doctype html>
@@ -208,6 +246,8 @@ el('play').onclick=()=>{
  timer=setInterval(()=>{el('step').value=Math.min(N-1,Number(el('step').value)+Math.max(1,Math.floor(N/250)));scheduleDraw();if(Number(el('step').value)>=N-1){clearInterval(timer);timer=null;el('play').textContent='Play'}},40)
 };
 const s=d.summary;
+const minutes=seconds=>(seconds/60).toFixed(1)+' min';
 el('stats').textContent='Layers: '+s.layers+' | Moves: '+s.moves+' | Deposition filament: '+s.filament_mm+' mm | Chord-estimated deposition length: '+s.chord_length_mm+' mm\nXYZ range: '+s.xyz_min.map(v=>v.toFixed(3)).join(', ')+' → '+s.xyz_max.map(v=>v.toFixed(3)).join(', ')+' mm\nA range: '+s.a_min.toFixed(3)+' → '+s.a_max.toFixed(3)+'° (unwrapped)';
+el('stats').textContent+='\nFeed-only time: '+minutes(s.timing.seconds)+' · deposition '+minutes(s.timing.deposition_seconds)+' · Z travel '+minutes(s.timing.z_travel_seconds)+' · XY travel '+minutes(s.timing.xy_travel_seconds)+' · rotary travel '+minutes(s.timing.a_travel_seconds)+' · retract/prime '+minutes(s.timing.retract_prime_seconds);
 draw();
 </script></html>"""

@@ -13,7 +13,17 @@ PAGE = """<!doctype html>
   section { background: #fff; border: 1px solid #cedbe5; border-radius: 12px; padding: 18px; margin: 18px 0; }
   .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
   label { display: grid; gap: 8px; font-weight: 600; }
-  input { max-width: 100%; }
+  fieldset { min-width: 0; border: 0; padding: 0; margin: 0 0 16px; }
+  fieldset:last-of-type { margin-bottom: 0; }
+  legend { font-weight: 700; padding: 0; margin-bottom: 10px; }
+  .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(162px, 1fr)); gap: 12px; }
+  input { max-width: 100%; font: inherit; }
+  input[type=number] { width: 100%; padding: 7px 9px; border: 1px solid #a9bfcd; border-radius: 6px; }
+  input[type=number]::placeholder { color: #647988; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 14px 24px; margin: 0 0 14px; }
+  .metrics div { min-width: 100px; }
+  .metrics dt { color: #36566b; font-size: .86rem; }
+  .metrics dd { margin: 4px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
   button, a { border: 0; border-radius: 7px; padding: 10px 14px; font: inherit; font-weight: 600; }
   button { background: #126673; color: white; cursor: pointer; }
   button:disabled { opacity: .55; cursor: wait; }
@@ -27,20 +37,48 @@ PAGE = """<!doctype html>
   <h1>Rotary toolpath preview</h1>
   <p id="profile" aria-live="polite">Reading active profile…</p>
   <section>
-    <form id="compile" class="controls">
-      <label>Cylinder path
-        <input id="job" type="file" accept=".json,application/json" required>
-      </label>
-      <button id="compileButton">Build preview</button>
+    <form id="compile">
+      <fieldset id="inputs">
+        <fieldset class="controls">
+          <label>Cylinder path
+            <input id="job" type="file" accept=".json,application/json" required>
+          </label>
+          <button id="compileButton">Build preview</button>
+        </fieldset>
+        <fieldset>
+          <legend>Speed and layers</legend>
+          <div class="settings">
+            <label>Surface speed (mm/s)<input name="surface_speed" type="number" min="0.1" max="300" step="any" placeholder="From file"></label>
+            <label>First layer (mm/s)<input name="first_layer_speed" type="number" min="0.1" max="300" step="any" placeholder="Surface speed"></label>
+            <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
+            <label>Rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Flow and part cooling</legend>
+          <div class="settings">
+            <label>Flow (%)<input name="flow_percent" type="number" min="1" max="200" step="any" placeholder="100"></label>
+            <label>Max volumetric flow (mm³/s)<input name="max_flow" type="number" min="0.01" max="100" step="any" placeholder="No cap"></label>
+            <label>First-layer fan (%)<input name="first_layer_fan" type="number" min="0" max="100" step="any" placeholder="Later-layer fan"></label>
+            <label>Later-layer fan (%)<input name="fan" type="number" min="0" max="100" step="any" placeholder="Off if first layer set"></label>
+          </div>
+        </fieldset>
+      </fieldset>
     </form>
     <p id="status" role="status"></p>
   </section>
   <section id="result" hidden>
+    <dl class="metrics" id="metrics"></dl>
+    <p id="timingNote">Feed-only time excludes acceleration, heating and setup.</p>
     <div class="controls">
+      <button id="estimate" type="button" hidden>Estimate with Klipper</button>
       <button id="upload" type="button">Upload dry-run G-code to printer</button>
       <a id="download">Download G-code</a>
     </div>
-    <p>Dry-run moves are commented out. Upload stores the file in Moonraker.</p>
+    <p id="audit" role="status"></p>
+    <p>Upload stores the commented G-code in Moonraker.</p>
   </section>
   <iframe id="preview" title="Toolpath preview" hidden></iframe>
 </main>
@@ -53,6 +91,38 @@ function showProfile(p) {
   const details = p.points === undefined ? "" :
       ` · ${p.points} points · ${p.rms_mm.toFixed(3)} mm RMS · transition X ${p.transition_x_mm.toFixed(3)} mm`;
   el("profile").textContent = p.message + details;
+  if (p.defaults) {
+    for (const [key, value] of Object.entries(p.defaults)) {
+      el("compile").elements.namedItem(key).placeholder = value;
+    }
+  }
+}
+
+function duration(seconds) {
+  const m = Math.round(seconds / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` :
+         seconds < 60 ? `${Math.round(seconds)} s` : `${m} min`;
+}
+
+function showMetrics(data) {
+  const t = data.summary.timing;
+  const values = [
+    ["Feed-only estimate", duration(t.seconds)], ["Deposition", duration(t.deposition_seconds)],
+    ["Z travel", duration(t.z_travel_seconds)], ["XY travel", duration(t.xy_travel_seconds)],
+    ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
+    ["Surface path", `${(data.summary.chord_length_mm / 1000).toFixed(1)} m`],
+    ["Peak flow", `${data.peak_flow_mm3_s.toFixed(2)} mm³/s`]
+  ];
+  el("metrics").replaceChildren();
+  for (const [label, value] of values) {
+    const item = document.createElement("div");
+    const dt = document.createElement("dt");
+    const dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = value;
+    item.append(dt, dd);
+    el("metrics").append(item);
+  }
 }
 
 async function request(url, options) {
@@ -69,18 +139,25 @@ el("compile").addEventListener("submit", async event => {
   if (busy) return;
   const file = el("job").files[0];
   if (!file) return;
+  const options = {};
+  for (const [key, value] of new FormData(el("compile"))) {
+    if (value !== "") options[key] = Number(value);
+  }
   busy = true;
-  el("compileButton").disabled = true;
+  el("inputs").disabled = true;
   el("status").textContent = "Building preview…";
   el("result").hidden = true;
   el("preview").hidden = true;
   try {
     const name = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
     const data = await request("/api/compile", {
-      method: "POST", headers: {"X-Job-Name": name}, body: file
+      method: "POST", headers: {"X-Job-Name": name, "X-Print-Options": JSON.stringify(options)}, body: file
     });
     job = "/jobs/" + data.job;
     showProfile(data.profile);
+    showMetrics(data);
+    el("audit").textContent = "";
+    el("estimate").hidden = !data.planner_available;
     el("preview").src = job + "/preview";
     el("download").href = job + "/download";
     el("preview").hidden = false;
@@ -90,7 +167,37 @@ el("compile").addEventListener("submit", async event => {
     el("status").textContent = err.message;
   } finally {
     busy = false;
-    el("compileButton").disabled = false;
+    el("inputs").disabled = false;
+  }
+});
+
+el("compile").addEventListener("input", () => {
+  if (!job || busy) return;
+  job = null;
+  el("result").hidden = true;
+  el("preview").hidden = true;
+  el("status").textContent = "Build a new preview to apply the changes.";
+});
+
+el("estimate").addEventListener("click", async () => {
+  const selectedJob = job;
+  el("estimate").disabled = true;
+  el("audit").textContent = "Running offline Klipper lookahead…";
+  try {
+    const data = await request(selectedJob + "/estimate", {method: "POST"});
+    if (job !== selectedJob) return;
+    if (data.lookahead_seconds === null) {
+      const failures = Object.entries(data.stock_rejections).map(([name, count]) => `${name} (${count})`);
+      el("audit").textContent = "Klipper model rejected moves · " + failures.join(", ");
+    } else {
+      const allowance = data.above_cross_section_allowed_by_small_extrusion;
+      el("audit").textContent = "Klipper motion estimate · " + duration(data.lookahead_seconds) +
+        " · heating and setup excluded" + (allowance ? ` · ${allowance.toLocaleString()} moves use the small-extrusion allowance` : "");
+    }
+  } catch (err) {
+    if (job === selectedJob) el("audit").textContent = err.message;
+  } finally {
+    el("estimate").disabled = false;
   }
 });
 

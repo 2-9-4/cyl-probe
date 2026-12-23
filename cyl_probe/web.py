@@ -1,9 +1,11 @@
 """Loopback-only rotary preview and commented G-code upload service."""
 import argparse
 from collections import OrderedDict
+from dataclasses import replace
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 from pathlib import Path
 import re
 import threading
@@ -12,8 +14,8 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .calibration import fit_machine
-from .toolpath import compile_job, job_from_dict, limits_from_dict, model_from_profile, read_object
-from .toolpath_preview import fingerprint, render_html
+from .toolpath import Process, compile_job, job_from_dict, limits_from_dict, model_from_profile, number, read_object
+from .toolpath_preview import fingerprint, html_from_data, preview_data
 from .web_page import PAGE
 
 MAX_UPLOAD = 8 * 1024 * 1024
@@ -38,6 +40,23 @@ class Moonraker:
     def completed_scan(self):
         status = self.request("/printer/objects/query?cyl_probe_scan=completed_scan")["status"]
         return status.get("cyl_probe_scan", {}).get("completed_scan")
+
+    def planner_settings(self):
+        status = self.request(
+            "/printer/objects/query?configfile=settings&toolhead=axis_minimum,axis_maximum,"
+            "max_velocity,max_accel,minimum_cruise_ratio,square_corner_velocity"
+            "&cyl_probe_scan=a_speed,a_accel"
+        )["status"]
+        config = status["configfile"]["settings"]
+        head = status["toolhead"]
+        printer = {**config["printer"],**{key:head[key] for key in
+            ("max_velocity","max_accel","minimum_cruise_ratio","square_corner_velocity") if key in head}}
+        scanner = status["cyl_probe_scan"]
+        rotary_name = config.get("cyl_probe_scan",{}).get("rotary_stepper","rotary")
+        rotary = dict(config["manual_stepper "+rotary_name],limit_velocity=scanner["a_speed"],
+                      limit_accel=scanner["a_accel"])
+        return dict(printer=printer,extruder=config["extruder"],rotary=rotary,
+                    xyz_limits=list(zip(head["axis_minimum"][:3],head["axis_maximum"][:3])))
 
     def upload(self, filename, gcode):
         boundary = uuid4().hex
@@ -104,15 +123,16 @@ class Profiles:
 
 
 class PreviewServer(ThreadingHTTPServer):
-    def __init__(self, port, profiles, limits):
+    def __init__(self, port, profiles, limits, klipper_tree=None):
         self.profiles = profiles
         self.limits = limits
+        self.klipper_tree = klipper_tree
         self.compile_slot = threading.Lock()
         self.jobs_lock = threading.Lock()
         self.jobs = OrderedDict()
         super().__init__(("127.0.0.1",port),Handler)
 
-    def compile(self, name, body):
+    def compile(self, name, body, options=None):
         if not self.compile_slot.acquire(blocking=False):
             raise ValueError("A preview is compiling. Try again when it finishes.")
         try:
@@ -122,8 +142,11 @@ class PreviewServer(ThreadingHTTPServer):
                 raise ValueError(note)
             model = model_from_profile(profile)
             job = job_from_dict(json.loads(body))
-            gcode = compile_job(job,model,self.limits,move_limit=MAX_WEB_MOVES)
-            preview = gzip.compress(render_html(gcode,model).encode(),compresslevel=1)
+            job,limits,process = print_options(job,self.limits,options)
+            gcode = compile_job(job,model,limits,move_limit=MAX_WEB_MOVES,process=process)
+            data = preview_data(gcode,model)
+            summary = data["summary"]
+            preview = gzip.compress(html_from_data(data).encode(),compresslevel=1)
             job_id = uuid4().hex
             stem = re.sub(r"[^a-zA-Z0-9_-]+","-",name.removesuffix(".cylpath.json")).strip("-")[:60]
             filename = f"{stem or 'grid'}-{job_id[:12]}.dry.gcode"
@@ -132,9 +155,56 @@ class PreviewServer(ThreadingHTTPServer):
                 while len(self.jobs)>1 and (len(self.jobs)>3 or
                         sum(len(item[1])+len(item[2]) for item in self.jobs.values())>MAX_JOB_CACHE):
                     self.jobs.popitem(last=False)
-            return {"job":job_id,"profile":profile_summary(profile,note)}
+            filament_area = math.pi*(limits.filament/2)**2
+            return {"job":job_id,"profile":profile_summary(profile,note),"summary":summary,
+                    "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
+                    "planner_available":self.klipper_tree is not None}
         finally:
             self.compile_slot.release()
+
+    def estimate(self, gcode, expected_profile):
+        if self.klipper_tree is None:
+            raise ValueError("This server has no Klipper checkout for planner estimates")
+        if not self.compile_slot.acquire(blocking=False):
+            raise ValueError("The preview server is busy. Try again when the current job finishes.")
+        try:
+            from .klipper_audit import audit_gcode
+            self.profiles.refresh()
+            profile,_ = self.profiles.current()
+            model = model_from_profile(profile)
+            if fingerprint(model) != expected_profile:
+                raise ValueError("The active profile changed. Compile the cylinder path again.")
+            settings = self.profiles.moonraker.planner_settings()
+            return audit_gcode(gcode.decode(),model,self.klipper_tree,settings)
+        finally:
+            self.compile_slot.release()
+
+
+def print_options(job, limits, options):
+    if options is None:
+        options = {}
+    if not isinstance(options,dict):
+        raise ValueError("Print settings must be a JSON object")
+
+    def value(key, lo, hi, default=None):
+        return number(options[key],key,lo,hi) if key in options else default
+
+    layers = value("layers",1,32,job.layers)
+    if layers != int(layers):
+        raise ValueError("layers must be integral")
+    job = replace(job,layers=int(layers),speed=value("surface_speed",.1,300,job.speed))
+    limits = replace(limits,xyz_speed=value("xy_speed",.1,600,limits.xyz_speed),
+                     z_speed=value("z_speed",.1,30,limits.z_speed),
+                     a_speed=value("a_speed",.1,600,limits.a_speed))
+    first_fan = value("first_layer_fan",0,100)
+    process = Process(
+        flow=value("flow_percent",1,200,100)/100,
+        max_flow=value("max_flow",.01,100),
+        first_layer_speed=value("first_layer_speed",.1,300),
+        first_layer_fan=first_fan,
+        fan=value("fan",0,100,0. if first_fan is not None else None),
+    )
+    return job,limits,process
 
 
 def profile_summary(profile, note):
@@ -193,7 +263,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             return self.send(200,PAGE.encode(),"text/html; charset=utf-8")
         if self.path == "/api/profile":
-            return self.send_json(200,profile_summary(*self.server.profiles.current()))
+            result = profile_summary(*self.server.profiles.current())
+            limits = self.server.limits
+            result["defaults"] = {"xy_speed":limits.xyz_speed,"z_speed":limits.z_speed,
+                                  "a_speed":limits.a_speed}
+            return self.send_json(200,result)
         match = re.fullmatch(r"/jobs/([a-f0-9]{32})/(preview|download)",self.path)
         if match:
             try:
@@ -214,8 +288,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<size<=MAX_UPLOAD:
                     return self.send_json(413,{"error":"Choose a cylinder path file up to 8 MiB."})
                 name = self.headers.get("X-Job-Name","grid")
-                result = self.server.compile(name,self.rfile.read(size))
+                options = json.loads(self.headers.get("X-Print-Options","{}"))
+                result = self.server.compile(name,self.rfile.read(size),options)
                 return self.send_json(200,result)
+            match = re.fullmatch(r"/jobs/([a-f0-9]{32})/estimate",self.path)
+            if match:
+                _,gcode,_,expected_profile = self.get_job(match[1])
+                return self.send_json(200,self.server.estimate(gcode,expected_profile))
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload",self.path)
             if match:
                 filename,gcode,_,expected_profile = self.get_job(match[1])
@@ -226,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
                 gcode_path = self.server.profiles.moonraker.upload(filename,gcode)
                 return self.send_json(200,{"path":gcode_path})
             self.send_error(404)
-        except (ValueError, KeyError, TypeError, OverflowError, AttributeError) as error:
+        except (ValueError, KeyError, TypeError, OverflowError, AttributeError, ImportError) as error:
             self.send_json(400,{"error":str(error)})
 
 
@@ -241,11 +320,12 @@ def main():
     parser.add_argument("--profile",type=Path,required=True,help="Active profile JSON, updated on completed scans")
     parser.add_argument("--limits",type=Path,required=True)
     parser.add_argument("--port",type=int,default=8086)
+    parser.add_argument("--klipper-tree",type=Path,help="Enable on-demand offline Klipper lookahead")
     args = parser.parse_args()
     profiles = Profiles(args.profile,Moonraker())
     limits = limits_from_dict(read_object(args.limits))
     stop = threading.Event()
-    with PreviewServer(args.port,profiles,limits) as server:
+    with PreviewServer(args.port,profiles,limits,args.klipper_tree) as server:
         threading.Thread(target=poll_profiles,args=(profiles,stop),daemon=True).start()
         try:
             server.serve_forever()

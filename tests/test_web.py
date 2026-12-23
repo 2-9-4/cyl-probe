@@ -58,6 +58,7 @@ def test_preview_and_upload_with_latest_scan(tmp_path):
             with urlopen(Request(base+"/api/compile",data=job,headers=headers)) as response:
                 result = json.load(response)
             assert result["profile"]["points"] == 252
+            assert result["summary"]["timing"]["seconds"] > 0
             assert saved_path.is_file()
             assert not moonraker.uploaded
             job_url = base+"/jobs/"+result["job"]
@@ -73,6 +74,17 @@ def test_preview_and_upload_with_latest_scan(tmp_path):
             with urlopen(Request(job_url+"/upload",data=b"",headers=headers)) as response:
                 assert json.load(response)["path"].startswith("cyl-probe-dry-runs/grid-")
             assert moonraker.uploaded[0][1] == gcode
+            options = dict(layers=2,flow_percent=80,max_flow=1.0,first_layer_fan=25,fan=60)
+            with urlopen(Request(base+"/api/compile",data=job,
+                         headers={**headers,"X-Print-Options":json.dumps(options)})) as response:
+                customized = json.load(response)
+            assert customized["summary"]["layers"]==2
+            assert customized["peak_flow_mm3_s"]==pytest.approx(1.,abs=.001)
+            with urlopen(base+"/jobs/"+customized["job"]+"/download") as response:
+                customized_gcode = response.read()
+            assert b";DRY M106 S64 ; layer=1\n" in customized_gcode
+            assert b";DRY M106 S153 ; layer=2\n" in customized_gcode
+            assert customized_gcode.endswith(b";DRY M107\n; END DRY RUN\n")
         finally:
             server.shutdown()
             thread.join()
