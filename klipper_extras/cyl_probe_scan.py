@@ -9,11 +9,37 @@ import math
 import os
 import sys
 import csv
+import tempfile
 
 # Reviewed upstream git blob; do not relax without reviewing probe internals.
 PROBE_BLOB = "b295dac262679e260a0dfc4ad09e3d27bba055eb"
 LEGACY_PROBE_BLOB = "c467e181e4d54e3c656e57897912cef2c7459baa"
 LEGACY_ROTARY_BLOB = "40db4a50316ec2746b0f392644d9cb141d25659c"
+
+
+def scan_path(filename):
+    return os.path.abspath(os.path.expanduser(filename))
+
+
+def read_scan_csv(path):
+    with open(path,newline="") as stream:
+        reader = csv.reader(stream)
+        if next(reader,None) != ["x","y","z","a"]:
+            raise ValueError("CSV header must be x,y,z,a")
+        rows = []
+        for row in reader:
+            if not row:
+                continue
+            try:
+                values = tuple(map(float,row))
+                if len(values) != 4 or not all(map(math.isfinite,values)):
+                    raise ValueError
+            except ValueError:
+                raise ValueError("CSV line %d must contain four finite numbers"%reader.line_num)
+            rows.append(values)
+    if not rows:
+        raise ValueError("CSV contains no scan rows")
+    return rows
 
 
 class LegacyBound:
@@ -173,6 +199,7 @@ class CylProbeScan:
         self.rotary = None
         self.legacy_rotary = False
         self.rows = []
+        self.loaded_scan = None
         self.index = 0
         self.armed = False
         self.test_passed = False
@@ -188,7 +215,8 @@ class CylProbeScan:
             ("CYL_DISARM",self.disarm),("CYL_TEST_POINT",self.test_point),
             ("CYL_HOME",self.home),
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
-            ("CYL_SCAN_DUMP",self.dump),("CYL_FIT",self.fit_scan)):
+            ("CYL_SCAN_DUMP",self.dump),("CYL_SCAN_LOAD",self.load_scan),
+            ("CYL_FIT",self.fit_scan)):
             self.gcode.register_command(name,func)
 
     def _validate_settings(self, values, complete=False):
@@ -290,7 +318,8 @@ class CylProbeScan:
                      if self.points and self.index == len(self.points) else None)
         return dict(self.settings,armed=self.armed,
                     cold_probe_active=self.cold_probe_active,
-                    points=len(self.points),index=self.index,completed_scan=completed)
+                    points=len(self.points),index=self.index,
+                    completed_scan=self.loaded_scan or completed)
 
     def _install_guards(self):
         # Wrap only existing commands after all config objects are initialized.
@@ -541,6 +570,7 @@ class CylProbeScan:
         if self.rows and not gcmd.get_int("RESET",0,minval=0,maxval=1):
             raise gcmd.error("Dump existing rows before ARM RESET=1")
         self.rows = []
+        self.loaded_scan = None
         self.index = 0
         self.test_passed = False
         self.fault = None
@@ -717,10 +747,65 @@ class CylProbeScan:
     def status(self,gcmd):
         gcmd.respond_info("CYL_SCAN armed=%s test_passed=%s points=%d/%d fault=%s" %
                           (self.armed,self.test_passed,self.index,len(self.points),self.fault))
+        if self.loaded_scan:
+            gcmd.respond_info("CYL_SCAN_LOAD active: %s"%self.loaded_scan["path"])
 
     def dump(self,gcmd):
-        gcmd.respond_info("x,y,z,a\n"+"\n".join(
-            ",".join("%.9f"%v for v in row) for row in self.rows))
+        loaded = self.loaded_scan
+        rows = loaded["rows"] if loaded else self.rows
+        csv_text = "x,y,z,a\n"+"".join(
+            ",".join("%.9f"%v for v in row)+"\n" for row in rows)
+        filename = gcmd.get("FILE",None)
+        if gcmd.get_int("CONSOLE_ONLY",0,minval=0,maxval=1):
+            if filename is not None:
+                raise gcmd.error("Choose FILE or CONSOLE_ONLY=1")
+            gcmd.respond_info(csv_text.rstrip("\n"))
+            return
+        if not rows:
+            raise gcmd.error("No scan rows to save")
+        try:
+            if filename is None:
+                directory = scan_path("~/cyl-probe-data")
+                os.makedirs(directory,exist_ok=True)
+                stream = tempfile.NamedTemporaryFile(mode="w",newline="",dir=directory,
+                                                     prefix="scan-",suffix=".csv",delete=False)
+            else:
+                stream = open(scan_path(filename),"x",newline="")
+            with stream:
+                stream.write(csv_text)
+        except OSError as error:
+            raise gcmd.error("CYL_SCAN_DUMP failed: "+str(error))
+        if filename is None:
+            gcmd.respond_info(csv_text.rstrip("\n"))
+        gcmd.respond_info("CYL_SCAN_DUMP saved %d rows to %s"%(len(rows),stream.name))
+
+    def load_scan(self,gcmd):
+        if self.armed:
+            raise gcmd.error("Disarm before loading a scan")
+        filename = gcmd.get("FILE",None)
+        if gcmd.get_int("CLEAR",0,minval=0,maxval=1):
+            if filename is not None:
+                raise gcmd.error("Choose FILE or CLEAR=1")
+            self.loaded_scan = None
+            gcmd.respond_info("CYL_SCAN_LOAD cleared; using the live scan buffer")
+            return
+        if not filename:
+            raise gcmd.error("CYL_SCAN_LOAD FILE=/path/to/scan.csv is required")
+        path = scan_path(filename)
+        try:
+            rows = read_scan_csv(path)
+            seed = tuple(gcmd.get_float("SEED_"+axis,value) for axis,value in zip(
+                "XYZ",(self.transition_x,self.shaft_y,self.shaft_z)))
+            if not all(value is not None and math.isfinite(value) for value in seed):
+                raise ValueError("A finite XYZ shaft seed is required")
+            direction = gcmd.get_int("AXIAL_DIRECTION",self.axial_direction)
+            if direction not in (-1,1):
+                raise ValueError("AXIAL_DIRECTION must be -1 or 1")
+        except (OSError,ValueError,csv.Error) as error:
+            raise gcmd.error("CYL_SCAN_LOAD failed: "+str(error))
+        self.loaded_scan = {"rows":rows,"seed":seed,"axial_direction":direction,"path":path}
+        gcmd.respond_info("CYL_SCAN_LOAD loaded %d rows from %s; recorded angles used for diagnostics"
+                          %(len(rows),path))
 
     def fit_scan(self,gcmd):
         """Run the diagnostic over buffered rows or a saved CSV dump."""
@@ -731,27 +816,24 @@ class CylProbeScan:
             from cyl_probe.calibration import fit
             import numpy as np
             csv_path=gcmd.get("FILE",None)
+            loaded = self.loaded_scan if csv_path is None else None
             if csv_path is None:
-                rows=self.rows
-                source="buffered scan"
+                rows=loaded["rows"] if loaded else self.rows
+                source="loaded CSV "+loaded["path"] if loaded else "buffered scan"
             else:
-                with open(csv_path,newline="") as f:
-                    reader=csv.DictReader(f)
-                    if reader.fieldnames != ["x","y","z","a"]:
-                        raise ValueError("CSV header must be x,y,z,a")
-                    rows=[[float(row[k]) for k in ("x","y","z","a")]
-                          for row in reader]
-                source="CSV file %s"%csv_path
+                path = scan_path(csv_path)
+                rows = read_scan_csv(path)
+                source="CSV file %s"%path
             if len(rows)<44:
                 raise ValueError("CYL_FIT requires at least 44 samples")
-            seed=np.array((gcmd.get_float("SEED_X",self.transition_x),
-                           gcmd.get_float("SEED_Y",self.shaft_y),
-                           gcmd.get_float("SEED_Z",self.shaft_z)),dtype=float)
+            seed_default = loaded["seed"] if loaded else (self.transition_x,self.shaft_y,self.shaft_z)
+            seed=np.array([gcmd.get_float("SEED_"+axis,value)
+                           for axis,value in zip("XYZ",seed_default)],dtype=float)
             max_rms=gcmd.get_float("MAX_RMS",.10)
             max_error=gcmd.get_float("MAX_ERROR",.30)
             points=np.asarray(rows,dtype=float)
-            report_direction=self.axial_direction
-            if self.axial_direction == -1:
+            report_direction=loaded["axial_direction"] if loaded else self.axial_direction
+            if report_direction == -1:
                 # Fit's canonical frame points from collar toward the narrow
                 # end along +X. Reflect X and A to preserve that convention.
                 points=points.copy()

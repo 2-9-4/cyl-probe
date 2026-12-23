@@ -70,7 +70,8 @@ the path and select **Download G-code** or **Upload dry-run G-code to
 printer**. Upload stores the fully commented output in Moonraker under
 `cyl-probe-dry-runs/`. The service does not submit a print command.
 
-The service watches for a completed buffered scan. An accepted fit
+The service watches for a completed buffered scan or a saved CSV selected
+with `CYL_SCAN_LOAD FILE=/path/to/scan.csv`. An accepted fit
 becomes the active profile and is saved at
 `~/cyl-probe-data/active-profile.json`. A pending or rejected scan leaves
 the last accepted profile available. The page reports the profile source,

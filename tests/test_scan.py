@@ -147,6 +147,7 @@ def test_cyl_fit_uses_buffered_rows_and_configured_seed(monkeypatch):
     import cyl_probe.calibration as calibration
     s=object.__new__(CylProbeScan)
     s.rows=[(1.,2.,3.,4.)]*44
+    s.loaded_scan=None
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=1
     seen={}
@@ -164,6 +165,7 @@ def test_cyl_fit_uses_buffered_rows_and_configured_seed(monkeypatch):
 def test_cyl_fit_allows_explicit_seed_override(monkeypatch):
     import cyl_probe.calibration as calibration
     s=object.__new__(CylProbeScan)
+    s.loaded_scan=None
     s.rows=[(1.,2.,3.,4.)]*44
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=1
@@ -179,6 +181,7 @@ def test_cyl_fit_allows_explicit_seed_override(monkeypatch):
 def test_cyl_fit_reflects_negative_x_axis_and_angle(monkeypatch):
     import cyl_probe.calibration as calibration
     s=object.__new__(CylProbeScan)
+    s.loaded_scan=None
     s.rows=[(10.,20.,30.,90.)]*44
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=-1
@@ -534,6 +537,7 @@ def test_fit_holds_out_intermediate_angles_for_reverse_x():
 
     truth, points = synthetic()
     s = object.__new__(CylProbeScan)
+    s.loaded_scan = None
     s.transition_x,s.shaft_y,s.shaft_z = -115.,150.,75.
     s.axial_direction = -1
     extra = [(angle, truth.point(50,angle,angle)) for angle in (45,135,225,315)]
@@ -547,3 +551,64 @@ def test_fit_holds_out_intermediate_angles_for_reverse_x():
     assert holdout["sample_count"] == len(extra)
     assert holdout["angles_deg"] == [45,135,225,315]
     assert holdout["max_abs_mm"] < .02
+
+
+def test_scan_dump_reports_path_and_protects_existing_file(tmp_path,monkeypatch):
+    s = object.__new__(CylProbeScan)
+    s.rows = [(10.,20.,30.,90.)]
+    s.loaded_scan = None
+    monkeypatch.setenv("HOME",str(tmp_path))
+    automatic = FakeCommand()
+    s.dump(automatic)
+    path, = (tmp_path/"cyl-probe-data").glob("scan-*.csv")
+    assert str(path) in automatic.messages[-1]
+    assert automatic.messages[0].startswith("x,y,z,a\n")
+
+    destination = tmp_path/"named-scan.csv"
+    explicit = FakeCommand(FILE=str(destination))
+    s.dump(explicit)
+    assert str(destination) in explicit.messages[-1]
+    assert path.read_bytes()==destination.read_bytes()
+    with pytest.raises(RuntimeError,match="File exists"):
+        s.dump(explicit)
+
+
+def test_load_saved_scan_keeps_motion_state_and_selects_diagnostics(tmp_path):
+    import json
+    from cyl_probe.fixtures import synthetic
+
+    _,points = synthetic()
+    s = setup_fixture()
+    s.loaded_scan = None
+    s.cold_probe_active = False
+    s.transition_x,s.shaft_y,s.shaft_z = 115.,150.,75.
+    s.axial_direction = 1
+    s.rows = [(1.,2.,3.,0.)]
+    s.points = [(1.,2.,3.,0.),(4.,5.,6.,90.)]
+    s.index = 1
+    scan = tmp_path/"reverse.csv"
+    np.savetxt(scan,points*[-1,1,1,-1],delimiter=",",header="x,y,z,a",comments="")
+    cmd = FakeCommand(FILE=str(scan),AXIAL_DIRECTION=-1,SEED_X=-115)
+    s.load_scan(cmd)
+    assert str(scan) in cmd.messages[-1]
+    assert not s.armed and not s.test_passed and s.index == 1
+    assert s.rows == [(1.,2.,3.,0.)] and s.axial_direction == 1
+    assert s.get_status(0)["completed_scan"]["path"] == str(scan)
+
+    fit_cmd = FakeCommand()
+    s.fit_scan(fit_cmd)
+    fit = json.loads(fit_cmd.messages[0].split("\n",1)[1])
+    assert fit["status"] == "diagnostic_only" and fit["axial_direction"] == -1
+    assert fit["sample_count"] == len(points) and str(scan) in fit["source"]
+
+    invalid = tmp_path/"invalid.csv"
+    invalid.write_text("x,y,z,a\n1,2,nan,90\n")
+    with pytest.raises(RuntimeError,match="four finite numbers"):
+        s.load_scan(FakeCommand(FILE=str(invalid)))
+    assert s.loaded_scan["path"] == str(scan)
+    s.armed = True
+    with pytest.raises(RuntimeError,match="Disarm"):
+        s.load_scan(cmd)
+    s.armed = False
+    s.load_scan(FakeCommand(CLEAR=1))
+    assert s.get_status(0)["completed_scan"] is None

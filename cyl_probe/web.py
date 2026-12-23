@@ -79,7 +79,8 @@ class Profiles:
                     profile = fit_machine(scan["rows"],scan["seed"],scan["axial_direction"])
                     if profile["reasons"]:
                         raise ValueError(", ".join(profile["reasons"]))
-                    profile["source"] = "Completed scanner buffer"
+                    profile["source"] = ("Loaded scan: "+Path(scan["path"]).name
+                                         if scan.get("path") else "Latest completed scan")
                     temporary = self.path.with_suffix(".tmp")
                     temporary.write_text(json.dumps(profile,indent=2,allow_nan=False)+"\n")
                     temporary.replace(self.path)
@@ -91,7 +92,7 @@ class Profiles:
                     self.note = f"Could not save the new profile: {error.strerror}"
                     return
                 self.seen_scan = scan
-            self.note = self.fit_note or "Latest completed scan"
+            self.note = self.fit_note or self.profile["source"]
 
     def current(self):
         with self.lock:
