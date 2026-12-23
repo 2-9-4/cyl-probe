@@ -77,9 +77,12 @@ def audit_records(records, make_move, lookahead, head, core):
     nominal_time = planned_time = 0.
     rotary_degrees = 0.
     worst_area = 0.
+    high_ratio_allowance = 0
     peak_a_speed = peak_e_speed = 0.
     first = records[0].axes
     position = (first[0],first[1],first[2],0.,first[3])
+    extruder, rotary = head.extra_axes
+    cross_section_limit = extruder.max_extrude_ratio*extruder.filament_area
 
     def flush(lazy=False):
         nonlocal planned_time,peak_a_speed,peak_e_speed
@@ -101,7 +104,11 @@ def audit_records(records, make_move, lookahead, head, core):
             deposition["xyz_and_a" if move.is_kinematic_move and da else
                        "xyz_only" if move.is_kinematic_move else "a_only"] += 1
             if dx or dy:
-                worst_area = max(worst_area,move.axes_r[3]*head.extra_axes[0].filament_area)
+                area = move.axes_r[3]*extruder.filament_area
+                worst_area = max(worst_area,area)
+                if (area>cross_section_limit
+                    and de<=extruder.nozzle_diameter*extruder.max_extrude_ratio):
+                    high_ratio_allowance += 1
             else:
                 deposition["without_xy_pressure_advance"] += 1
         try:
@@ -129,7 +136,9 @@ def audit_records(records, make_move, lookahead, head, core):
         "stock_rejections":dict(rejected),
         "first_rejections":first_rejections,
         "worst_xy_move_equivalent_extrusion_mm2":worst_area,
-        "stock_cross_section_limit_mm2":head.extra_axes[0].max_extrude_ratio*head.extra_axes[0].filament_area,
+        "stock_cross_section_limit_mm2":cross_section_limit,
+        "above_cross_section_allowed_by_small_extrusion":high_ratio_allowance,
+        "stock_a_bounds_deg":[rotary.pos_min,rotary.pos_max],
         "a_range_deg":[min(r.axes[3] for r in records),max(r.axes[3] for r in records)],
         "a_total_travel_turns":rotary_degrees/360.,
         "feed_only_seconds":nominal_time,

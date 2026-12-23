@@ -104,3 +104,31 @@ def fit_machine(points, seed_center, axial_direction, max_rms=.10, max_error=.30
     _,profile = fit(canonical,seed,max_rms,max_error)
     profile["axial_direction"] = axial_direction
     return profile
+
+
+def validate_machine_profile(model, points, max_rms=.05, max_error=.15):
+    """Measure radial errors against a frozen machine profile without refitting."""
+    points = np.asarray(points,dtype=float)
+    if points.ndim != 2 or points.shape[1] != 4 or not len(points) or not np.isfinite(points).all():
+        raise ValueError("validation requires finite XYZ/A samples")
+    if not all(np.isfinite(v) and v>0 for v in (max_rms,max_error)):
+        raise ValueError("invalid validation thresholds")
+    direction = model.axial_direction
+    errors = model.residuals(points*[direction,1,1,direction])
+
+    def stats(values):
+        return dict(samples=len(values),mean_mm=float(np.mean(values)),
+                    rms_mm=float(np.sqrt(np.mean(values**2))),
+                    max_abs_mm=float(np.max(np.abs(values))))
+
+    total = stats(errors)
+    angles = np.round(points[:,3] % 360.,3) % 360.
+    worst = int(np.argmax(np.abs(errors)))
+    return dict(
+        status="within_thresholds" if total["rms_mm"]<=max_rms and
+        total["max_abs_mm"]<=max_error else "outside_thresholds",
+        **total,
+        limits_mm={"rms":max_rms,"max_abs":max_error},
+        per_angle=[dict(angle_deg=float(a),**stats(errors[angles==a])) for a in np.unique(angles)],
+        worst_xyza=points[worst].tolist(),
+    )

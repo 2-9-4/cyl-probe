@@ -167,3 +167,62 @@ native rotary registration, dry motion, pure and mixed rotary extrusion
 timing/safety/pressure advance. Only then consider an opt-in host
 planner extension and enabling executable print output. Do not weaken
 normal extrusion safety or globally alter non-rotary printing.
+
+## Offline checks before the first print
+
+Score separately captured contacts against the frozen profile. The
+default targets are 0.05 mm RMS and 0.15 mm maximum radial residual.
+Keep the profile unchanged while scoring new contacts.
+
+```sh
+python -m cyl_probe validate validation.csv --profile active-profile.json
+```
+
+On a host that can import the reviewed Klipper checkout, use the same
+native move checks and lookahead to audit the commented file:
+
+```sh
+python -m cyl_probe audit grid.dry.gcode --profile active-profile.json \
+  --klipper-tree ~/klipper --settings planner-settings.json
+```
+
+The private settings JSON contains `printer` and `extruder`
+configuration fields, `xyz_limits` as the three machine-axis
+minimum/maximum pairs, and `rotary` with `limit_velocity`,
+`limit_accel`, and `accel`. Optional rotary fields are
+`position_min`, `position_max`, and `instantaneous_corner_velocity`.
+Use the intended A registration limits and current CoreXY/Extruder
+settings from the machine. Include the native defaulted settings
+reported by Klipper where possible. Keep the machine snapshot private.
+
+The audit assumes the first endpoint is the starting pose, normal
+temperature permission, a homed CoreXY machine, relative E, absolute
+machine XYZA, and unity overrides. The reported timing is planner
+motion time under those assumptions. The model runs move checks and
+lookahead without initializing hardware. It reports the small-E
+allowance independently of a rejection, because Klipper can accept
+high XYZ-equivalent ratios despite the configured cross-section limit.
+
+Before considering a complete shell:
+
+1. Re-establish physical A=0 and verify sign and repeatability after a
+   rehome. Capture independent points at the intermediate angles and
+   repeat several original points. Check diameter/runout independently
+   and confirm the usable axial print area and start/end clearances.
+2. Review the swept fixture and toolhead envelope, including the nozzle
+   body, chuck, brackets, travel over deposited material, and the
+   installed-fixture start, park, and abort routes. Validate the
+   transform and the actual first-layer gap at representative stations
+   and angles before any extrusion.
+3. Under operator control, verify synchronized A-only and mixed XYZ/A
+   movement without extrusion, then qualify extrusion timing and
+   pressure advance on small test geometry. Stop if timing, indexing or
+   gap behavior differs materially from the model. Keep stock extrusion
+   guards enabled.
+4. Use a single-layer ring and a short helix to check first-layer
+   deposition, seam, and release. Check crossings on a small coupon
+   before evaluating a long crossed-path multilayer job. Qualify normal
+   XYZ/E operation with the addon removed as a separate regression.
+
+Keep the full toolpath in the commented dialect until those gates are
+satisfied. A planner pass alone leaves all physical gates open.

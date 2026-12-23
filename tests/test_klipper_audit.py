@@ -29,8 +29,9 @@ def example_move(head, start, end, speed):
 
 
 def example_audit(check_extruder):
-    extruder = SimpleNamespace(check_move=check_extruder,max_extrude_ratio=1.,filament_area=2.)
-    rotary = SimpleNamespace(check_move=lambda *args: None)
+    extruder = SimpleNamespace(check_move=check_extruder,max_extrude_ratio=1.,filament_area=2.,
+                               nozzle_diameter=.4)
+    rotary = SimpleNamespace(check_move=lambda *args: None,pos_min=None,pos_max=None)
     core = SimpleNamespace(check_move=lambda *args: None)
     records = [
         Record((0.,0.,1.,0.),0.,60.,1,"start"),

@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from cyl_probe.calibration import fit
+from cyl_probe.calibration import fit, validate_machine_profile
 from cyl_probe.fixtures import synthetic, plan, STATIONS, ANGLES
 from cyl_probe.geometry import surface_length, NOMINAL_TAPER, Model
 
@@ -37,6 +37,17 @@ def test_transition_recovery_with_uncertain_seed_x():
         np.testing.assert_allclose(report["transition_center_a0_mm"],
                                    reference["transition_center_a0_mm"],atol=1e-5)
         assert abs(report["shaft_reference_x_mm"]-seed_x)>20
+
+
+def test_frozen_profile_validation_in_reverse_machine_frame():
+    truth,points = synthetic(noise=0)
+    model = Model(truth.x,truth.p,-1)
+    machine = points*[-1,1,1,-1]
+    assert validate_machine_profile(model,machine)["rms_mm"]<1e-9
+    machine[0,2] += .25
+    report = validate_machine_profile(model,machine)
+    assert report["status"]=="outside_thresholds"
+    assert report["worst_xyza"]==machine[0].tolist()
 
 
 def test_reject_single_angle():

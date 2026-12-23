@@ -56,9 +56,14 @@ def main():
     q.add_argument("--profile", required=True, type=Path)
     q.add_argument("--klipper-tree", required=True, type=Path)
     q.add_argument("--settings", required=True, type=Path)
+    q = sub.add_parser("validate", help="score independent scan rows against a frozen profile")
+    q.add_argument("csv", type=Path)
+    q.add_argument("--profile", required=True, type=Path)
+    q.add_argument("--max-rms", type=float, default=.05)
+    q.add_argument("--max-error", type=float, default=.15)
     args = p.parse_args()
     try:
-        if args.cmd != "audit" and args.output.exists():
+        if args.cmd not in ("audit","validate") and args.output.exists():
             raise ValueError("output already exists; choose a new path")
         if args.cmd == "compile":
             from .toolpath import read_object, job_from_dict, model_from_profile, limits_from_dict, compile_job
@@ -88,6 +93,13 @@ def main():
                                  args.klipper_tree, read_object(args.settings))
             print(json.dumps(report,indent=2,allow_nan=False))
             return 2 if report["stock_rejections"] else 0
+        elif args.cmd == "validate":
+            from .calibration import validate_machine_profile
+            from .toolpath import read_object, model_from_profile
+            model = model_from_profile(read_object(args.profile))
+            report = validate_machine_profile(model,read_csv(args.csv),args.max_rms,args.max_error)
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0 if report["status"]=="within_thresholds" else 2
         elif args.cmd == "simulate":
             truth,rows = synthetic(args.seed_center,args.seed)
             write_csv(args.output,rows)
