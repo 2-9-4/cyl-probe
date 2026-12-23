@@ -243,6 +243,9 @@ def print_options(job, limits, options):
     optimize_order = options.get("optimize_order",False)
     if type(optimize_order) is not bool:
         raise ValueError("optimize_order must be true or false")
+    alternate = options.get("alternate_path_orientation",False)
+    if type(alternate) is not bool:
+        raise ValueError("alternate_path_orientation must be true or false")
     flow = value("flow_ratio",.01,2,value("flow_percent",1,200,100)/100)
     process = Process(
         flow=flow,
@@ -251,6 +254,7 @@ def print_options(job, limits, options):
         first_layer_fan=first_fan,
         fan=value("fan",0,100,0. if first_fan is not None else None),
         optimize_order=optimize_order,
+        alternate_path_orientation=alternate,
         travel_margin=value("travel_margin",0,10),
     )
     return job,limits,process

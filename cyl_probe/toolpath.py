@@ -126,6 +126,7 @@ class Process:
     first_layer_fan: float | None = None
     fan: float | None = None
     optimize_order: bool = False
+    alternate_path_orientation: bool = False
     travel_margin: float | None = None
 
 
@@ -356,6 +357,21 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
         emit(v,0,f,layer,"travel")
 
     printed_path = False
+    def classify_path(path):
+        s_values = [point[0] for point in path]
+        a_values = [point[1] for point in path]
+        s_span = max(s_values)-min(s_values)
+        a_span = max(a_values)-min(a_values)
+        # LineStudio's grid consists of constant-S wraps and constant-angle
+        # axial strokes. Leave genuinely diagonal guide paths in both sets.
+        eps = 1e-7
+        if s_span <= eps and a_span > eps:
+            return "theta"
+        if a_span <= eps and s_span > eps:
+            return "axial"
+        return "mixed"
+
+    classified = [(path,classify_path(path)) for path in job.paths]
     for layer in range(1, job.layers+1):
         surface_speed = ((process.first_layer_speed or job.speed)
                          if layer==1 else job.speed)
@@ -365,8 +381,15 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVE
             lines.append(f";DRY M106 S{pwm} ; layer={layer}")
         nozzle_h = layer*job.height
         bead_h = (layer-.5)*job.height
-        paths = (order_paths(job.paths,crown,nozzle_h,prev,limits,sweep,process.travel_margin)
-                 if process.optimize_order else job.paths)
+        layer_paths = job.paths
+        if process.alternate_path_orientation:
+            orientation = "theta" if layer % 2 else "axial"
+            selected = [path for path,kind in classified if kind in (orientation,"mixed")]
+            if not selected:
+                raise ValueError(f"alternate layer {layer} has no {orientation} paths")
+            layer_paths = tuple(selected)
+        paths = (order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,process.travel_margin)
+                 if process.optimize_order else layer_paths)
         for path in paths:
             # Shift the whole path, never individual points: preserve
             # winding, choose nearest equivalent start for travel only.

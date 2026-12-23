@@ -78,10 +78,12 @@ PAGE = """<!doctype html>
           <legend>Travel between strokes</legend>
           <div class="settings">
             <label class="check"><input name="optimize_order" type="checkbox"> Optimize stroke order and ring seams</label>
+            <label class="check"><input name="alternate_path_orientation" type="checkbox"> Alternate theta wraps and axial strokes by layer</label>
             <label class="check"><input name="preserve_axial_position" type="checkbox"> Keep the file's axial position</label>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
           </div>
           <p>Local clearance is calculated from the mandrel model for preview. Include extra clearance for fixtures and deposited material in the physical review.</p>
+          <p>When enabled, odd layers print constant-S theta wraps and even layers print constant-angle axial strokes. The pattern repeats for any layer count; mixed guide paths remain on every layer.</p>
         </fieldset>
       </fieldset>
     </form>

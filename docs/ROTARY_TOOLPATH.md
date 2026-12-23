@@ -100,6 +100,14 @@ positions keep the configured full clearance. The preview reports Z
 travel, lift count and greatest lift, and the Klipper estimate splits
 planned time by motion type.
 
+**Alternate theta wraps and axial strokes by layer** treats the cylpath as
+shape guidance and separates constant-S angular paths from constant-angle
+axial paths. Odd numbered layers print the theta wraps; even numbered layers
+print the axial strokes, repeating for the selected layer count. Diagonal or
+otherwise mixed guide paths remain on every layer. Leave the option off to
+repeat every path on every layer as before. Layer numbers in generated output
+start at 1.
+
 Local clearance only bounds the fitted mandrel and ideal radial layers.
 Validate supports, nozzle/toolhead geometry, residual runout and bead
 buildup before physical motion. Travel still raises Z before rotation or
