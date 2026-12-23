@@ -7,7 +7,7 @@ from cyl_probe.geometry import Model, COLLAR
 from cyl_probe.fixtures import synthetic
 from cyl_probe.toolpath import (
     Crown, Process, job_from_dict, model_from_profile, limits_from_dict,
-    compile_job, check_design,
+    compile_job, check_design, fit_design_placement,
 )
 from cyl_probe.toolpath_preview import parse_gcode, preview_data, render_html
 from cyl_probe.travel import MandrelSweep
@@ -171,7 +171,7 @@ def test_profile_mismatch_limits_and_unsafe_records():
     with pytest.raises(ValueError,match="A endpoint"):
         compiled(limits=bad)
     bad_doc=document();bad_doc["surface"]["radius_end_mm"]=53
-    with pytest.raises(ValueError,match="design surface"):
+    with pytest.raises(ValueError,match="measured radius"):
         compiled(bad_doc)
     bad_doc=document();bad_doc["paths"][0][0][0]=500
     with pytest.raises(ValueError,match="range"):
@@ -195,3 +195,19 @@ def test_optimized_ring_moves_seam_without_breaking_turn(sign):
     assert records[first-1].axes[3] == pytest.approx(90.)
     assert records[last].axes[3] == pytest.approx(90.+360.*sign)
     assert all(r.kind=="print" for r in records[first:last+1])
+
+
+def test_fit_translates_190_mm_frustum_into_measured_taper():
+    model = concentric()
+    model.p[9:11] = [60.50471578, math.tan(math.radians(5.11617622))]
+    doc = document([[[15,0],[205,360]]],1)
+    doc["surface"].update(s_end_mm=205.,radius_start_mm=59.,radius_end_mm=42.377)
+    job = job_from_dict(doc)
+    with pytest.raises(ValueError,match="1.50 mm"):
+        check_design(job,model,1.)
+    placed = fit_design_placement(job,model)
+    assert placed.start == pytest.approx(29.56,abs=.10)
+    assert placed.end-placed.start == pytest.approx(190.)
+    assert placed.paths[0] == ((placed.start,0.),(placed.end,360.))
+    check_design(placed,model,1.)
+    assert fit_design_placement(placed,model) is placed

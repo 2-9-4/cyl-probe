@@ -3,7 +3,7 @@
 All G-code records are commented out, including positioning/modal commands.
 A numerical calibration is not authorization to print.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 from pathlib import Path
@@ -50,8 +50,8 @@ def job_from_dict(doc):
     if doc.get("schema") != SCHEMA:
         raise ValueError("expected cylpath-v1 job")
     s, p, paths = doc["surface"], doc["print"], doc["paths"]
-    start = number(s["s_start_mm"], "S start", 0, LENGTH)
-    end = number(s["s_end_mm"], "S end", 0, LENGTH)
+    start = number(s["s_start_mm"], "Axial start", 0, LENGTH)
+    end = number(s["s_end_mm"], "Axial end", 0, LENGTH)
     if end <= start:
         raise ValueError("empty axial extent")
     layers = number(p["layers"], "layers", 1, 32)
@@ -258,15 +258,42 @@ def _refine(crown, p, q, h, bead_h, depth, v0, v1, length=None):
         yield v1, surface_length(crown.model,p,q,bead_h) if length is None else length
 
 
-def check_design(job, model, radius_tolerance):
-    tol = number(radius_tolerance,"radius tolerance",0,5)
+def design_radius_error(job, model):
     stations = [job.start, job.end]
     if job.start < COLLAR < job.end:
         stations.append(COLLAR)
+    errors = []
     for s in stations:
         design = job.r0+(job.r1-job.r0)*(s-job.start)/(job.end-job.start)
-        if abs(design-model.radius(s-COLLAR)) > tol:
-            raise ValueError("design surface and measured mandrel disagree; correct radius/taper or S offset")
+        errors.append(abs(design-model.radius(s-COLLAR)))
+    return max(errors)
+
+
+def check_design(job, model, radius_tolerance):
+    tol = number(radius_tolerance,"radius tolerance",0,5)
+    error = design_radius_error(job, model)
+    if error>tol:
+        raise ValueError(
+            f"At {job.start:.2f}–{job.end:.2f} mm from the large end, the design differs "
+            f"from the measured radius by up to {error:.2f} mm (limit {tol:.2f} mm). "
+            "Check the axial placement and design radii.")
+
+
+def fit_design_placement(job, model, radius_tolerance=1.):
+    """If necessary, translate a straight frustum to fit the measured taper."""
+    length = job.end-job.start
+    if design_radius_error(job,model)<=radius_tolerance or length>LENGTH-COLLAR or model.p[10]<=0:
+        return job
+    radius, slope = model.p[9:11]
+    from_start = COLLAR+(radius-job.r0)/slope
+    from_end = COLLAR+(radius-job.r1)/slope-length
+    # Equal and opposite endpoint errors minimize the worst radius mismatch.
+    start = float(np.clip((from_start+from_end)/2,COLLAR,LENGTH-length))
+    if design_radius_error(replace(job,start=start,end=start+length),model)>radius_tolerance:
+        return job
+    offset = start-job.start
+    return replace(job,start=start,end=start+length,
+                   paths=tuple(tuple((s+offset,a) for s,a in path) for path in job.paths))
 
 
 def compile_job(job, model, limits, radius_tolerance=1.0, *, move_limit=MAX_MOVES,

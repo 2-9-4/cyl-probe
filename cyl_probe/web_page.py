@@ -54,12 +54,15 @@ PAGE = """<!doctype html>
             <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
             <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
             <label>Rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
-            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="1"></label>
             <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
             <label>Layer height (mm)<input name="layer_height" type="number" min="0.05" max="1" step="any" placeholder="From file"></label>
             <label>Bead width (mm)<input name="bead_width" type="number" min="0.05" max="3" step="any" placeholder="From file"></label>
           </div>
-          <p>A junction speed limits the instantaneous change in rotary velocity between moves. Higher values can shorten estimates but increase shock and missed-step risk. Start low and qualify changes on a short path.</p>
+          <details>
+            <summary>Advanced rotary settings</summary>
+            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 1"></label>
+            <p>Leave blank to use 1°/s. Klipper slows down where consecutive moves need different ratios of rotation to linear travel. This setting limits the rotary velocity change it allows at that boundary.</p>
+          </details>
         </fieldset>
         <fieldset>
           <legend>Flow and part cooling</legend>
@@ -75,6 +78,7 @@ PAGE = """<!doctype html>
           <legend>Travel between strokes</legend>
           <div class="settings">
             <label class="check"><input name="optimize_order" type="checkbox"> Optimize stroke order and ring seams</label>
+            <label class="check"><input name="preserve_axial_position" type="checkbox"> Keep the file's axial position</label>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
           </div>
           <p>Local clearance is calculated from the mandrel model for preview. Include extra clearance for fixtures and deposited material in the physical review.</p>
@@ -85,6 +89,7 @@ PAGE = """<!doctype html>
   </section>
   <section id="result" hidden>
     <dl class="metrics" id="metrics"></dl>
+    <p id="placement"></p>
     <p id="timingNote">Feed-only time excludes acceleration, heating and setup.</p>
     <div class="controls">
       <button id="estimate" type="button" hidden>Estimate with Klipper</button>
@@ -165,7 +170,7 @@ el("compile").addEventListener("submit", async event => {
   if (!file) return;
   const options = {};
   for (const [key, value] of new FormData(el("compile"))) {
-    if (value !== "") options[key] = key === "optimize_order" ? true : Number(value);
+    if (value !== "") options[key] = value === "on" ? true : Number(value);
   }
   busy = true;
   el("inputs").disabled = true;
@@ -180,6 +185,9 @@ el("compile").addEventListener("submit", async event => {
     job = "/jobs/" + data.job;
     showProfile(data.profile);
     showMetrics(data);
+    const placement = data.axial_placement;
+    const shift = placement.shift ? ` · shifted ${placement.shift.toFixed(2)} mm to fit the measured taper` : "";
+    el("placement").textContent = `Axial placement from the large end · ${placement.start.toFixed(2)}–${placement.end.toFixed(2)} mm${shift}`;
     el("startPose").textContent = `Stage at Z${data.start_z} and physically indexed A${data.start_a}. Review the route and run CYL_PRINT_ARM CONFIRM=1 before starting the file in the printer dashboard.`;
     el("audit").textContent = "";
     el("estimate").hidden = !data.planner_available;

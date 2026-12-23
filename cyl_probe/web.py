@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from .calibration import fit_machine
 from .print_export import executable_gcode
-from .toolpath import Process, compile_job, job_from_dict, limits_from_dict, model_from_profile, number, read_object
+from .toolpath import Process, compile_job, fit_design_placement, job_from_dict, limits_from_dict, model_from_profile, number, read_object
 from .toolpath_preview import fingerprint, html_from_data, preview_data
 from .web_page import PAGE
 
@@ -157,6 +157,9 @@ class PreviewServer(ThreadingHTTPServer):
             model = model_from_profile(profile)
             job = job_from_dict(json.loads(body))
             job,limits,process = print_options(job,self.limits,options)
+            file_start = job.start
+            if not (options or {}).get("preserve_axial_position",False):
+                job = fit_design_placement(job,model)
             gcode = compile_job(job,model,limits,move_limit=MAX_WEB_MOVES,process=process)
             data = preview_data(gcode,model)
             summary = data["summary"]
@@ -172,6 +175,7 @@ class PreviewServer(ThreadingHTTPServer):
             filament_area = math.pi*(limits.filament/2)**2
             return {"job":job_id,"profile":profile_summary(profile,note),"summary":summary,
                     "start_z":limits.safe_z,"start_a":limits.initial_a,
+                    "axial_placement":{"start":job.start,"end":job.end,"shift":job.start-file_start},
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
                     "planner_available":self.klipper_tree is not None}
         finally:

@@ -141,12 +141,15 @@ crown on a concentric mandrel. Never wrap individual motion coordinates.
 A full ring from 0 to 360 retains the complete revolution. The compiler
 only shifts each entire path by whole turns to reduce repositioning.
 
-The design radius is compared against measured radius at each end and
-the collar transition where applicable (default tolerance 1 mm). A
-linear frustum covering the cylindrical collar may fail; use separate
-charts, or restrict printing to the taper starting at S=15. The nominal
-face datum hasn't been physically measured, and this implementation
-doesn't extrapolate beyond the specified 230 mm extent.
+The slicer compares the design radii at both ends and at the collar transition
+where applicable. The web slicer preserves the file's axial position when it
+fits. If that position fails the radius check, it tries sliding the intact
+design along the measured taper without changing its length or path shape.
+The page reports the resulting placement in millimeters from the nominal
+large face. Select **Keep the file's axial position** to require the original
+placement. The CLI checks the position supplied in the file. The nominal
+face datum has yet to be independently measured, and the compiler stays
+within the nominal 230 mm extent.
 
 ## Transform and candidate motion
 
