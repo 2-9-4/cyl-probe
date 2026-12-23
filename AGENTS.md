@@ -10,7 +10,7 @@ Current implementation: numerical joint model, CSV CLI, dry scan plan, synthetic
 
 Commissioning state: the owner completed a 252-point scan after the earlier 224-point scan was rejected for insufficient collar coverage. The new scan passed the diagnostic gates. Axial holdouts from that scan gave 0.0564 mm RMS and 0.1347 mm maximum radial error. See docs/COMMISSIONING.md for the measured angular pattern, shorter-scan replay and proposed independent validation. Do not change `transition_x` just to move an outer scan station. Probeable end limits and the physical transition are separate geometry. No printing has been qualified.
 
-At the latest read-only printer check, the scanner reported complete and disarmed, with the 252 points still buffered. All rows were recovered from Moonraker console history. The earlier 224-point longer-nozzle CSV is saved at `/home/pi/printer_data/gcodes/cyl_probe_scan_long_nozzle.csv`.
+The original 252-point scan was archived at `~/cyl-probe-data/scan-252.csv` on the printer before the scanner update and host restart. The deployed scanner is disarmed and unhomed, with A unregistered and the 216-point mode enabled at runtime. Both the 180-point and 216-point plans passed their numerical dry runs. The intermediate sweeps still need operator review. The earlier 224-point longer-nozzle CSV is saved at `/home/pi/printer_data/gcodes/cyl_probe_scan_long_nozzle.csv`.
 
 Keep docs updated with decisions, assumptions, actual test results and remaining blockers. Prefer small commits, reproducible fixtures and explicit failure modes. Do not add machine-specific pins, absolute coordinates, or unreviewed motor settings.
 
