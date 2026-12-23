@@ -8,6 +8,9 @@ import json
 import math
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -49,13 +52,22 @@ class Moonraker:
         )["status"]
         config = status["configfile"]["settings"]
         head = status["toolhead"]
-        printer = {**config["printer"],**{key:head[key] for key in
-            ("max_velocity","max_accel","minimum_cruise_ratio","square_corner_velocity") if key in head}}
+        def fields(section, keys):
+            source = config[section]
+            return {key:source[key] for key in keys.split() if key in source}
+
+        planner_keys = ("max_velocity","max_accel","minimum_cruise_ratio","square_corner_velocity")
+        printer = fields("printer"," ".join((*planner_keys,"kinematics","max_z_velocity","max_z_accel")))
+        printer.update({key:head[key] for key in planner_keys if key in head})
         scanner = status["cyl_probe_scan"]
         rotary_name = config.get("cyl_probe_scan",{}).get("rotary_stepper","rotary")
-        rotary = dict(config["manual_stepper "+rotary_name],limit_velocity=scanner["a_speed"],
+        rotary = dict(fields("manual_stepper "+rotary_name,"position_min position_max accel"),
+                      limit_velocity=scanner["a_speed"],
                       limit_accel=scanner["a_accel"])
-        return dict(printer=printer,extruder=config["extruder"],rotary=rotary,
+        extruder = fields("extruder","nozzle_diameter filament_diameter max_extrude_cross_section "
+                         "max_extrude_only_distance max_extrude_only_velocity max_extrude_only_accel "
+                         "instantaneous_corner_velocity")
+        return dict(printer=printer,extruder=extruder,rotary=rotary,
                     xyz_limits=list(zip(head["axis_minimum"][:3],head["axis_maximum"][:3])))
 
     def upload(self, filename, gcode):
@@ -168,14 +180,30 @@ class PreviewServer(ThreadingHTTPServer):
         if not self.compile_slot.acquire(blocking=False):
             raise ValueError("The preview server is busy. Try again when the current job finishes.")
         try:
-            from .klipper_audit import audit_gcode
             self.profiles.refresh()
             profile,_ = self.profiles.current()
             model = model_from_profile(profile)
             if fingerprint(model) != expected_profile:
                 raise ValueError("The active profile changed. Compile the cylinder path again.")
             settings = self.profiles.moonraker.planner_settings()
-            return audit_gcode(gcode.decode(),model,self.klipper_tree,settings)
+            # Klipper imports install signal handlers. Keep them in a dedicated
+            # main-thread process and out of the threaded HTTP server.
+            with tempfile.TemporaryDirectory(prefix="cyl-audit-") as directory:
+                saved_profile = Path(directory)/"profile.json"
+                saved_settings = Path(directory)/"settings.json"
+                saved_profile.write_text(json.dumps(profile))
+                saved_settings.write_text(json.dumps(settings))
+                result = subprocess.run(
+                    [sys.executable,"-m","cyl_probe","audit","-","--profile",str(saved_profile),
+                     "--klipper-tree",str(self.klipper_tree),"--settings",str(saved_settings)],
+                    input=gcode,capture_output=True,timeout=150,
+                )
+            if result.returncode not in (0,2) or not result.stdout:
+                detail = result.stderr.decode(errors="replace").strip().splitlines()
+                raise ValueError("Klipper estimate failed"+(": "+detail[-1] if detail else ""))
+            return json.loads(result.stdout)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Klipper estimate exceeded 150 seconds") from error
         finally:
             self.compile_slot.release()
 

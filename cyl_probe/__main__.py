@@ -2,6 +2,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import sys
 import numpy as np
 from .calibration import fit_machine
 from .fixtures import plan, synthetic
@@ -89,7 +90,8 @@ def main():
         elif args.cmd == "audit":
             from .klipper_audit import audit_gcode
             from .toolpath import read_object, model_from_profile
-            report = audit_gcode(args.gcode.read_text(), model_from_profile(read_object(args.profile)),
+            text = sys.stdin.read() if args.gcode == Path("-") else args.gcode.read_text()
+            report = audit_gcode(text, model_from_profile(read_object(args.profile)),
                                  args.klipper_tree, read_object(args.settings))
             print(json.dumps(report,indent=2,allow_nan=False))
             return 2 if report["stock_rejections"] else 0
