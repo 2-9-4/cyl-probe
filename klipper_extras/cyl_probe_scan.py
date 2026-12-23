@@ -364,14 +364,14 @@ class CylProbeScan:
             raise gcmd.error("Prepare the fixture and run CYL_PRINT_ARM CONFIRM=1 first")
         self.print_armed = False
         try:
-            th,_,_,idx,_,_ = self._objects()
+            th,_,_,idx,_ = self._objects()
             if self.legacy_rotary or self.point_only or not self.fixture_installed or self.armed:
                 raise ValueError("Print requires native A, installed fixture and disarmed scanner")
             position,_ = self._state(th,idx)
             z = gcmd.get_float("Z")
             a = gcmd.get_float("A")
-            corner = gcmd.get_float("JUNCTION",minval=0.,maxval=100.)
-            if not all(map(math.isfinite,(z,a,corner))):
+            corner = gcmd.get_float("JUNCTION")
+            if not all(map(math.isfinite,(z,a,corner))) or not 0.<=corner<=100.:
                 raise ValueError("Invalid rotary start parameters")
             if abs(position[2]-z)>.02 or abs(position[idx]-a)>.002:
                 raise ValueError("Stage at job clearance Z%.3f and physically indexed A%.3f"%(z,a))

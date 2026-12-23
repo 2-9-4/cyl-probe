@@ -612,3 +612,31 @@ def test_load_saved_scan_keeps_motion_state_and_selects_diagnostics(tmp_path):
     s.armed = False
     s.load_scan(FakeCommand(CLEAR=1))
     assert s.get_status(0)["completed_scan"] is None
+
+
+@pytest.mark.parametrize("angle", [0., 270.])
+def test_print_begin_checks_registered_angle_after_loading_probe_objects(angle):
+    scanner = object.__new__(CylProbeScan)
+    scanner.print_armed = True
+    scanner.print_corner = None
+    scanner.legacy_rotary = scanner.point_only = scanner.armed = False
+    scanner.fixture_installed = True
+    scanner.rotary = SimpleNamespace(instant_corner_v=1.)
+    toolhead = object()
+    scanner._objects = lambda: (toolhead, object(), object(), 4, 0.)
+    scanner._state = lambda *args: ((20., 35., 172., 0., angle), {})
+    scanner._watch_motors = lambda th: None
+    objects = {"gcode_move": SimpleNamespace(base_position=[0.] * 5)}
+    scanner.printer = SimpleNamespace(lookup_object=objects.get)
+    commands = []
+    scanner.gcode = SimpleNamespace(run_script_from_command=commands.append)
+    cmd = FakeCommand(Z=172., A=0., JUNCTION=2.)
+    if angle:
+        with pytest.raises(RuntimeError, match="physically indexed A0"):
+            scanner.print_begin(cmd)
+        assert not commands
+    else:
+        scanner.print_begin(cmd)
+        assert scanner.rotary.instant_corner_v == 2.
+        assert commands == ["M220 S100\nM221 S100"]
+    assert not scanner.print_armed
