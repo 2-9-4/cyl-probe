@@ -99,7 +99,7 @@ PAGE = """<!doctype html>
         <label>Bed (°C)<input id="bed" type="number" min="0" step="any" value="0"></label>
         <button id="uploadPrint" type="button">Upload printable G-code</button>
       </div>
-      <p>Stage at full clearance with A physically indexed. Review the route and run CYL_PRINT_ARM CONFIRM=1 before starting the file in your printer dashboard.</p>
+      <p id="startPose"></p>
     </fieldset>
     <p>Upload stores the commented G-code in Moonraker.</p>
   </section>
@@ -180,6 +180,7 @@ el("compile").addEventListener("submit", async event => {
     job = "/jobs/" + data.job;
     showProfile(data.profile);
     showMetrics(data);
+    el("startPose").textContent = `Stage at Z${data.start_z} and physically indexed A${data.start_a}. Review the route and run CYL_PRINT_ARM CONFIRM=1 before starting the file in the printer dashboard.`;
     el("audit").textContent = "";
     el("estimate").hidden = !data.planner_available;
     el("preview").src = job + "/preview";

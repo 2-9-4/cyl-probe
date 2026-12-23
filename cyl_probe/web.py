@@ -171,6 +171,7 @@ class PreviewServer(ThreadingHTTPServer):
                     self.jobs.popitem(last=False)
             filament_area = math.pi*(limits.filament/2)**2
             return {"job":job_id,"profile":profile_summary(profile,note),"summary":summary,
+                    "start_z":limits.safe_z,"start_a":limits.initial_a,
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
                     "planner_available":self.klipper_tree is not None}
         finally:
