@@ -74,7 +74,7 @@ PAGE = """<!doctype html>
         <fieldset>
           <legend>Travel between strokes</legend>
           <div class="settings">
-            <label class="check"><input name="optimize_order" type="checkbox"> Reorder and reverse strokes</label>
+            <label class="check"><input name="optimize_order" type="checkbox"> Optimize stroke order and ring seams</label>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
           </div>
           <p>Local clearance is calculated from the mandrel model for preview. Include extra clearance for fixtures and deposited material in the physical review.</p>

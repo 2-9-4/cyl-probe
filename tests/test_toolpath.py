@@ -181,3 +181,17 @@ def test_profile_mismatch_limits_and_unsafe_records():
         job_from_dict(bad_doc)
     with pytest.raises(ValueError,match="diagnostic calibration"):
         model_from_profile({"status":"rejected","schema_version":1})
+
+
+@pytest.mark.parametrize("sign",[1,-1])
+def test_optimized_ring_moves_seam_without_breaking_turn(sign):
+    model = concentric()
+    limits = limits_from_dict({**example_limits(),"initial_a_deg":90.})
+    job = job_from_dict(document([[[30,0],[30,120*sign],[30,360*sign]]],1))
+    text = compile_job(job,model,limits,process=Process(optimize_order=True))
+    records = parse_gcode(text,model)
+    first = next(i for i,r in enumerate(records) if r.kind=="print")
+    last = max(i for i,r in enumerate(records) if r.kind=="print")
+    assert records[first-1].axes[3] == pytest.approx(90.)
+    assert records[last].axes[3] == pytest.approx(90.+360.*sign)
+    assert all(r.kind=="print" for r in records[first:last+1])

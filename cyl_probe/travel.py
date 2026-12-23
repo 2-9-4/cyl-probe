@@ -1,4 +1,5 @@
 """Diagnostic travel routing around the fitted mandrel and radial layers."""
+from bisect import bisect_right
 import math
 import numpy as np
 from scipy.spatial import cKDTree
@@ -68,28 +69,77 @@ def approx_travel_cost(start, target, limits, sweep, margin):
     return xy/limits.xyz_speed+da/limits.a_speed+(2*z-start[2]-target[2])/limits.z_speed
 
 
+def ring_winding(path):
+    """Return a signed turn for a monotonic, constant-station full ring."""
+    station, start = path[0]
+    end = path[-1][1]
+    turn = end-start
+    if not math.isclose(abs(turn),360.,rel_tol=0.,abs_tol=1e-7):
+        return 0.
+    if any(s!=station or (b-a)*turn<0
+           for (s,a),(_,b) in zip(path,path[1:])):
+        return 0.
+    if path[-1][0]!=station:
+        return 0.
+    return turn
+
+
+def shift_ring_seam(path, seam, turn):
+    """Start at seam, splitting one segment if needed and retaining the turn."""
+    station, initial = path[0]
+    phase = (seam-initial)/turn
+    offsets = [(angle-initial)/turn for _,angle in path]
+    split = bisect_right(offsets,phase)
+    angles = [seam]
+    angles.extend(angle for _,angle in path[split:-1])
+    angles.extend(angle+turn for _,angle in path[:split] if (angle-seam)/turn<0.)
+    angles.append(seam+turn)
+    return tuple((station,angle) for angle in angles)
+
+
 def order_paths(paths, crown, nozzle_h, previous, limits, sweep, margin):
-    """Choose the next nearby stroke endpoint and reverse the stroke as needed."""
-    if len(paths)<2:
+    """Choose nearby stroke endpoints or a new seam on a full ring."""
+    if len(paths)==1 and not ring_winding(paths[0]):
         return paths
-    endpoints = np.asarray([(crown.point(*p[0],nozzle_h),crown.point(*p[-1],nozzle_h))
-                            for p in paths]).reshape(-1,4)
-    # Euclidean proximity cheaply proposes candidates across the A seam.
-    # Refine against actual XY+A travel and the modeled Z clearance.
+    options = []
+    path_ids = []
+    ends = []
+    for index,path in enumerate(paths):
+        first = crown.point(*path[0],nozzle_h)
+        last = crown.point(*path[-1],nozzle_h)
+        turn = ring_winding(path)
+        if turn:
+            station, initial = path[0]
+            for step in range(24):
+                seam = initial+step*turn/24
+                start = crown.point(station,seam,nozzle_h)
+                end = start.copy()
+                end[3] += turn*crown.model.axial_direction
+                options.append((False,seam,turn,start))
+                path_ids.append(index)
+                ends.append(end)
+        else:
+            options.extend(((False,None,0.,first),(True,None,0.,last)))
+            path_ids.extend((index,index))
+            ends.extend((last,first))
+    endpoints = np.asarray([option[3] for option in options])
+    path_ids = np.asarray(path_ids)
+    counts = np.bincount(path_ids)
     radius = 180./(math.pi*limits.a_speed)
     angle = np.deg2rad(endpoints[:,3])
     points = np.column_stack((endpoints[:,:2]/limits.xyz_speed,
                               radius*np.cos(angle),radius*np.sin(angle)))
     live = np.arange(len(endpoints))
-    available = np.ones(len(endpoints),dtype=bool)
+    available = np.ones(len(paths),dtype=bool)
+    remaining = len(endpoints)
     tree = cKDTree(points)
     start = endpoints[0].copy() if previous is None else previous
     if previous is None:
         start[2:] = limits.safe_z,limits.initial_a
     result = []
     for _ in paths:
-        if len(live)>4*(len(paths)-len(result)):
-            live = np.flatnonzero(available)
+        if len(live)>2*remaining:
+            live = live[available[path_ids[live]]]
             tree = cKDTree(points[live])
         a = math.radians(start[3])
         query = (start[0]/limits.xyz_speed,start[1]/limits.xyz_speed,
@@ -98,15 +148,20 @@ def order_paths(paths, crown, nozzle_h, previous, limits, sweep, margin):
         while True:
             _,near = tree.query(query,k=k)
             choices = live[np.atleast_1d(near)]
-            choices = choices[available[choices]]
+            choices = choices[available[path_ids[choices]]]
             if len(choices):
                 break
             k = min(2*k,len(live))
         index = min(choices,key=lambda i: (approx_travel_cost(start,endpoints[i],limits,sweep,margin),i))
-        path = paths[index//2]
-        result.append(path[::-1] if index%2 else path)
-        available[index//2*2:index//2*2+2] = False
+        path_id = path_ids[index]
+        reverse,seam,turn,_ = options[index]
+        path = paths[path_id]
+        if seam is not None:
+            path = shift_ring_seam(path,seam,turn)
+        result.append(path[::-1] if reverse else path)
+        available[path_id] = False
+        remaining -= counts[path_id]
         shift = 360.*round((start[3]-endpoints[index,3])/360.)
-        start = endpoints[index^1].copy()
+        start = ends[index].copy()
         start[3] += shift
     return result

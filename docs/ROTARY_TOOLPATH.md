@@ -88,9 +88,9 @@ estimate includes modeled acceleration, junctions and speed caps. Both
 estimates exclude heating and setup, and neither includes physical gap,
 flow or cooling validation.
 
-**Reorder and reverse strokes** chooses nearby endpoints using XY, A and
+**Optimize stroke order and ring seams** chooses nearby endpoints using XY, A and
 Z travel time. It preserves each stroke and its layer while allowing a
-different direction and ordering of crossings. **Local clearance margin**
+different direction and ordering of crossings. For a monotonic full turn at one axial station, it selects a seam at 15° intervals and preserves the ring direction and uninterrupted deposition. **Local clearance margin**
 uses the maximum modeled swept surface over each travel's X interval,
 plus the modeled layer buildup and the requested margin. Blank keeps
 the full-clearance travel policy. A zero margin removes extra lift above
