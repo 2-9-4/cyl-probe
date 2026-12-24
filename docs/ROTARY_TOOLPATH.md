@@ -83,13 +83,27 @@ fan settings emit commented layer fan commands and a final fan-off
 command. With only the first-layer fan supplied, the fan is set to zero
 on later layers. The settings leave printer configuration intact.
 
+**Non-extruding A travel speed** controls the feed on A-only repositioning
+moves. It defaults to the current rotary speed reported by Klipper; the
+registered A velocity and acceleration limits still apply. **A junction
+speed** sets the rotary instantaneous corner velocity used by the printable
+job wrapper. Its default is 10°/s, matching the upper setting in the existing
+offline sensitivity comparison. It affects velocity changes at transitions
+between pure rotary and other moves; review the native Klipper estimate before
+printing. Neither setting changes machine motor limits.
+
+**Z offset from cylinder** shifts every generated machine Z coordinate,
+including staged clearance, by the requested amount. Positive values raise
+the complete path and negative values lower it. The shifted clearance and all
+move endpoints are checked against declared Z limits. Keep it at zero unless
+the intended physical gap has been measured.
+
 Feed-only time is calculated from emitted F values and their XYZ, A or
 E distances. The page breaks it down into deposition, Z, XY and rotary
 travel, and retract/prime. **Estimate with Klipper** runs offline lookahead
 with the installed planner and current reported machine limits. That
 estimate includes modeled acceleration, junctions and speed caps. The default
-A junction speed is 5°/s; raise it only after reviewing the native Klipper
-estimate. Both
+A junction speed is 10°/s. Both
 estimates exclude heating and setup, and neither includes physical gap,
 flow or cooling validation.
 
@@ -118,7 +132,12 @@ A positive `anchor_ring_width_mm` creates overlapping full-theta ring paths
 inside bands of that axial width at both ends of the design. These bands are
 added to every layer regardless of its selected grid orientation. Ring center
 spacing is 80% of bead width to overlap neighboring passes; use zero to
-disable the bands. The two bands must not overlap each other.
+disable the bands. The two bands must not overlap each other. Complete
+first-layer theta paths, including anchor rings, extend 15° past one full turn
+by default (375° total); set the overtravel field to zero for 360°. Later-layer
+rings remain 360°. The compiler applies the configured retract before
+repositioning between first-layer theta lines, including when nearby-path
+optimization is enabled.
 
 **No Z hop for travels under (mm)** defaults to 8 mm of modeled surface
 distance between consecutive strokes. Shorter travels retract and reposition
@@ -213,11 +232,12 @@ macros or real homing commands are produced. The first commented
 position represents an assumed initial safe-clearance location.
 
 Candidate G1 feed for a mixed move uses XYZ distance divided by time
-from physical surface distance and declared velocity limits; pure A
-uses degrees/min. This is not proof of stock Klipper extrusion,
-acceleration, lookahead or pressure advance behavior. Near-rotary
-moves must be characterized before any hardware printing. The compiler
-does not use a residual runout map (not implemented in main yet).
+from physical surface distance and declared velocity limits; pure A travel
+uses the separate non-extruding travel speed in degrees/min. This is not proof
+of stock Klipper extrusion, acceleration, lookahead or pressure advance
+behavior. Near-rotary moves must be characterized before any hardware
+printing. The compiler does not use a residual runout map (not implemented in
+main yet).
 
 **All commands including G90, M83 and G1 are prefixed with `;DRY `.**
 The strict parser recognizes only this restricted format, with absolute

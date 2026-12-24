@@ -137,6 +137,9 @@ class Process:
     alternate_path_orientation: bool = False
     no_hop_under_mm: float = 8.0
     travel_margin: float | None = None
+    a_travel_speed: float | None = None
+    z_offset: float = 0.0
+    first_layer_anchor_overtravel: float = 15.0
 
 
 def limits_from_dict(doc):
@@ -166,8 +169,9 @@ class Crown:
     towards local b; positive shaft A brings that azimuth to the crown.
     Solve dz/dphi = 0 analytically, selecting the upper solution.
     """
-    def __init__(self, model):
+    def __init__(self, model, z_offset=0.0):
         self.model = model
+        self.z_offset = z_offset
         self.w = model.direction
         self.n = unit(np.array([0., 0., 1.]) - self.w[2]*self.w)
         self.b = np.cross(self.n, self.w)
@@ -208,7 +212,8 @@ class Crown:
         x,y,z = self.model.center + t*self.w + radius*np.array([vx,vy,vz])
         sa,ca = math.sin(math.radians(a_deg)),math.cos(math.radians(a_deg))
         xyz = self.origin + self.frame @ [x,ca*y-sa*z,sa*y+ca*z]
-        return np.array([*xyz, a_deg]) * self.machine_signs
+        shifted = np.array([xyz[0], xyz[1], xyz[2]+self.z_offset, a_deg])
+        return shifted * self.machine_signs
 
     def material(self, xyza):
         """Inverse mapping of the recorded actual G-code endpoints."""
@@ -308,7 +313,16 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
-    crown = Crown(model)
+    z_offset = number(process.z_offset, "Z offset", -10, 10)
+    anchor_overtravel = number(
+        process.first_layer_anchor_overtravel, "first-layer anchor overtravel", 0, 90)
+    a_travel_speed = number(
+        limits.a_speed if process.a_travel_speed is None else process.a_travel_speed,
+        "A travel speed", .1, 600)
+    limits = replace(limits, safe_z=limits.safe_z+z_offset)
+    if not limits.axes[2][0] <= limits.safe_z <= limits.axes[2][1]:
+        raise ValueError("Z offset moves clearance Z outside declared limits")
+    crown = Crown(model,z_offset)
     # Conservative bound over entire mandrel rotation + planned thickness.
     # Even this does not bound chuck, brackets or nozzle body collisions.
     swept = max(
@@ -317,6 +331,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
               + model.radius(t)+job.layers*job.height)
         for t in (-COLLAR,0,LENGTH-COLLAR)
     )
+    swept += z_offset
     if limits.safe_z < swept+1:
         raise ValueError("clearance Z must exceed modeled swept envelope plus 1 mm")
     from .toolpath_preview import fingerprint
@@ -354,7 +369,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             return
         if xyz > 1e-8 and da > 1e-8:
             raise ValueError("internal error: mixed travel")
-        f = 60*(limits.a_speed if da > 1e-8 else
+        f = 60*(a_travel_speed if da > 1e-8 else
                  limits.z_speed if abs(v[2]-prev[2]) > 1e-8 else limits.xyz_speed)
         emit(v,0,f,layer,"travel")
 
@@ -416,7 +431,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         selected = tuple(reversed(path)) if reverse else path
         return selected,model.axial_direction*360.*turns
 
-    def make_anchor_band(start, end):
+    def make_anchor_band(start, end, overtravel=0.0):
         if job.anchor_ring_width <= 0:
             return ()
         lo, hi = start, end
@@ -426,12 +441,22 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         count = max(1, math.ceil(max(0.0, last-first) / spacing) + 1)
         stations = ([.5 * (first+last)] if count == 1 else
                     [first + (last-first) * index/(count-1) for index in range(count)])
-        return tuple(((station, 0.0), (station, 360.0)) for station in stations)
+        return tuple(((station, 0.0), (station, 360.0+overtravel)) for station in stations)
 
-    anchor_paths = (
-        make_anchor_band(job.start, job.start + job.anchor_ring_width)
-        + make_anchor_band(job.end - job.anchor_ring_width, job.end)
-    )
+    def overtravel_ring(path, degrees):
+        if len(path) < 2:
+            return path,False
+        turn = path[-1][1]-path[0][1]
+        if (not math.isclose(abs(turn),360.,rel_tol=0.,abs_tol=1e-7)
+                or max(point[0] for point in path)-min(point[0] for point in path)>1e-4
+                or any((b[1]-a[1])*turn < -1e-8
+                       for a,b in zip(path,path[1:]))):
+            return path,False
+        if degrees <= 0:
+            return path,True
+        end = path[-1]
+        return path[:-1]+((end[0],end[1]+math.copysign(degrees,turn)),),True
+
     for layer in range(1, job.layers+1):
         surface_speed = ((process.first_layer_speed or job.speed)
                          if layer==1 else job.speed)
@@ -455,17 +480,32 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             if not selected:
                 raise ValueError(f"alternate layer {layer} has no theta paths")
             layer_paths = tuple(selected)
-        if anchor_paths:
-            layer_paths = tuple(layer_paths) + anchor_paths
-        paths = (order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,process.travel_margin)
-                 if process.optimize_order else layer_paths)
-        for path in paths:
+        anchor_paths = (
+            make_anchor_band(job.start, job.start + job.anchor_ring_width,
+                             anchor_overtravel if layer == 1 else 0.0)
+            + make_anchor_band(job.end - job.anchor_ring_width, job.end,
+                               anchor_overtravel if layer == 1 else 0.0)
+        )
+        if process.optimize_order:
+            ordered = order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,
+                                  process.travel_margin)
+            paths = [(path,False) for path in ordered] + [
+                (path,True) for path in anchor_paths]
+        else:
+            paths = ([(path,False) for path in layer_paths]
+                     + [(path,True) for path in anchor_paths])
+        for path,is_anchor in paths:
+            if layer == 1 and not is_anchor:
+                path,is_overtravel = overtravel_ring(path,anchor_overtravel)
+            else:
+                is_overtravel = False
             initial = crown.point(*path[0],nozzle_h)
             reference = prev[3] if prev is not None else limits.initial_a
             path,shift = bounded_orientation(path,reference)
             path = [(s,a+shift) for s,a in path]
             start = crown.point(*path[0],nozzle_h)
-            same_point = ((process.optimize_order or process.travel_margin is not None)
+            same_point = (not (is_anchor or is_overtravel) and
+                          (process.optimize_order or process.travel_margin is not None)
                           and prev is not None and np.max(np.abs(prev-start))<=1e-8)
             if not same_point:
                 clearance = limits.safe_z

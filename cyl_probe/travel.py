@@ -37,7 +37,8 @@ class MandrelSweep:
         crown = self.crown
         center = crown.model.center+t*crown.w
         radius = crown.radius-crown.taper*max(0.,t)+self.build_height
-        return crown.origin[2]+center[0]*crown.vertical_x+math.hypot(*center[1:])+radius
+        return (crown.origin[2]+center[0]*crown.vertical_x
+                +math.hypot(*center[1:])+radius+crown.z_offset)
 
     def upper_z(self, from_x, to_x):
         lo,hi = sorted((from_x*self.direction,to_x*self.direction))

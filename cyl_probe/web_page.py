@@ -53,15 +53,19 @@ PAGE = """<!doctype html>
             <label>First layer (mm/s)<input name="first_layer_speed" type="number" min="0.1" max="300" step="any" placeholder="Surface speed"></label>
             <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
             <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
-            <label>Rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>Deposition rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>Non-extruding A travel speed (°/s)<input name="a_travel_speed" type="number" min="0.1" max="600" step="any" placeholder="Deposition rotary speed"></label>
+            <label>Z offset from cylinder (mm)<input name="z_offset" type="number" min="-10" max="10" step="any" value="0"></label>
             <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
             <label>Layer height (mm)<input name="layer_height" type="number" min="0.05" max="1" step="any" placeholder="From file"></label>
             <label>Bead width (mm)<input name="bead_width" type="number" min="0.05" max="3" step="any" placeholder="From file"></label>
           </div>
           <details>
             <summary>Advanced rotary settings</summary>
-            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 5"></label>
-            <p>Leave blank to use 5°/s. Klipper slows down where consecutive moves need different ratios of rotation to linear travel. This setting limits the rotary velocity change it allows at that boundary.</p>
+            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 10"></label>
+            <label>First-layer anchor overtravel (°)<input name="anchor_overtravel_deg" type="number" min="0" max="90" step="any" value="15"></label>
+            <p>Leave the A junction speed blank for 10°/s. A larger value allows faster transitions into and out of pure A moves. This setting is checked with Klipper's offline estimate.</p>
+            <p>Anchor overtravel extends each complete first-layer theta loop, including optional anchor-ring bands. The configured retract is applied before moving between those lines. Z offset adds the requested amount to every generated machine Z, including travel clearance.</p>
           </details>
         </fieldset>
         <fieldset>
@@ -265,7 +269,7 @@ el("uploadPrint").addEventListener("click", async () => {
     const corner = el("compile").elements.namedItem("a_junction_speed").value;
     const data = await request(selectedJob + "/upload-print", {method: "POST",
       body: JSON.stringify({hotend: Number(el("hotend").value), bed: Number(el("bed").value),
-                            junction: corner === "" ? 5 : Number(corner)})});
+                            junction: corner === "" ? 10 : Number(corner)})});
     if (job === selectedJob) el("status").textContent = "Uploaded " + data.path;
   } catch (err) {
     if (job === selectedJob) el("status").textContent = err.message;

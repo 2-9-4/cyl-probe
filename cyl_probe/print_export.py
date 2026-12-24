@@ -2,7 +2,7 @@
 from .toolpath_preview import parse_gcode
 
 
-def executable_gcode(text, model, hotend, bed, junction=5):
+def executable_gcode(text, model, hotend, bed, junction=10):
     records = parse_gcode(text, model)
     _, _, z, a = records[0].axes
     body = [line.removeprefix(";DRY ") for line in text.splitlines()

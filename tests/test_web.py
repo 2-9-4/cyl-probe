@@ -9,8 +9,8 @@ from urllib.request import Request, urlopen
 import pytest
 
 from cyl_probe.fixtures import synthetic
-from cyl_probe.toolpath import limits_from_dict, read_object
-from cyl_probe.web import Moonraker, PreviewServer, Profiles
+from cyl_probe.toolpath import job_from_dict, limits_from_dict, read_object
+from cyl_probe.web import Moonraker, PreviewServer, Profiles, print_options
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -39,6 +39,18 @@ class FakeMoonraker:
     def upload(self, filename, gcode):
         self.uploaded.append((filename,gcode))
         return "cyl-probe-dry-runs/" + filename
+
+
+def test_print_options_expose_rotary_travel_anchor_and_z_controls():
+    job = job_from_dict(json.loads((EXAMPLES/"grid.cylpath.json").read_text()))
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    _,updated,process = print_options(
+        job,limits,{"a_travel_speed":420,"anchor_overtravel_deg":22.5,"z_offset":-.75},
+        default_a_speed=510)
+    assert updated.a_speed == 510
+    assert process.a_travel_speed == 420
+    assert process.first_layer_anchor_overtravel == 22.5
+    assert process.z_offset == -.75
 
 
 def test_preview_and_upload_with_latest_scan(tmp_path):

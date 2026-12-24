@@ -187,14 +187,14 @@ class PreviewServer(ThreadingHTTPServer):
                     self.jobs.popitem(last=False)
             filament_area = math.pi*(limits.filament/2)**2
             return {"job":job_id,"profile":profile_summary(profile,note),"summary":summary,
-                    "start_z":limits.safe_z,"start_a":limits.initial_a,
+                    "start_z":limits.safe_z+process.z_offset,"start_a":limits.initial_a,
                     "axial_placement":{"start":job.start,"end":job.end,"shift":job.start-file_start},
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
                     "planner_available":self.klipper_tree is not None}
         finally:
             self.compile_slot.release()
 
-    def estimate(self, gcode, expected_profile, corner=5.):
+    def estimate(self, gcode, expected_profile, corner=10.):
         if self.klipper_tree is None:
             raise ValueError("This server has no Klipper checkout for planner estimates")
         if not self.compile_slot.acquire(blocking=False):
@@ -207,7 +207,7 @@ class PreviewServer(ThreadingHTTPServer):
                 raise ValueError("The active profile changed. Compile the cylinder path again.")
             settings = self.profiles.moonraker.planner_settings()
             settings["rotary"]["instantaneous_corner_velocity"] = number(
-                5. if corner is None else corner,"A junction speed",0,100)
+                10. if corner is None else corner,"A junction speed",0,100)
             # Klipper imports install signal handlers. Keep them in a dedicated
             # main-thread process and out of the threaded HTTP server.
             with tempfile.TemporaryDirectory(prefix="cyl-audit-") as directory:
@@ -248,11 +248,11 @@ def print_options(job, limits, options, *, default_a_speed=None):
         raise ValueError("bead width must be at least the layer height")
     job = replace(job,layers=int(layers),height=height,width=width,
                   speed=value("surface_speed",.1,300,job.speed))
+    a_speed = value("a_speed",.1,600,
+                    default_a_speed if default_a_speed is not None else limits.a_speed)
     limits = replace(limits,xyz_speed=value("xy_speed",.1,600,limits.xyz_speed),
                      z_speed=value("z_speed",.1,30,limits.z_speed),
-                     a_speed=value(
-                         "a_speed",.1,600,
-                         default_a_speed if default_a_speed is not None else limits.a_speed))
+                     a_speed=a_speed)
     first_fan = value("first_layer_fan",0,100)
     optimize_order = options.get("optimize_order",False)
     if type(optimize_order) is not bool:
@@ -271,6 +271,9 @@ def print_options(job, limits, options, *, default_a_speed=None):
         alternate_path_orientation=alternate,
         no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
         travel_margin=value("travel_margin",0,10),
+        a_travel_speed=value("a_travel_speed",.1,600,a_speed),
+        z_offset=value("z_offset",-10,10,0.),
+        first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,15.),
     )
     return job,limits,process
 
@@ -377,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Estimate settings too large")
                 options = json.loads(self.rfile.read(length) or b"{}")
                 return self.send_json(200,self.server.estimate(
-                    gcode,expected_profile,options.get("a_junction_speed",5)))
+                    gcode,expected_profile,options.get("a_junction_speed",10)))
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload-print",self.path)
             if match:
                 length = int(self.headers.get("Content-Length","0"))
@@ -393,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
                                 settings["extruder"]["max_temp"])
                 bed = number(options.get("bed",0),"Bed temperature",0,
                              settings["bed"].get("max_temp",0))
-                junction = number(options.get("junction",5),"A junction speed",0,100)
+                junction = number(options.get("junction",10),"A junction speed",0,100)
                 report = server.estimate(gcode,expected_profile,junction)
                 if report["stock_rejections"]:
                     raise ValueError("Klipper rejected moves in this job. Review the estimate.")

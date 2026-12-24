@@ -76,6 +76,75 @@ def test_local_mode_leaves_no_hop_between_exactly_joined_strokes():
     assert all(record.kind=="print" for record in records[first:last+1])
 
 
+def test_first_layer_theta_overtravel_is_layer_scoped_and_retracts_between_lines():
+    doc = document([[[30,0],[30,360]],[[31,0],[31,360]]],2)
+    job = job_from_dict(doc)
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job,model,limits,
+                       process=Process(optimize_order=True,first_layer_anchor_overtravel=15))
+    records = parse_gcode(text,model)
+    sequences = []
+    start = None
+    for index,record in enumerate(records):
+        if record.kind=="print":
+            if start is None:
+                start = index
+        elif start is not None:
+            sequences.append((start,index-1))
+            start = None
+    if start is not None:
+        sequences.append((start,len(records)-1))
+    turns = [(records[a].layer,abs(records[b].axes[3]-records[a-1].axes[3]))
+             for a,b in sequences]
+    first_layer_turns = [turn for layer,turn in turns if layer==1]
+    later_layer_turns = [turn for layer,turn in turns if layer==2]
+    assert any(turn==pytest.approx(375) for turn in first_layer_turns)
+    assert any(turn==pytest.approx(360) for turn in later_layer_turns)
+    for sequence_start,_ in sequences[1:]:
+        previous_print = max(i for i in range(sequence_start)
+                             if records[i].kind=="print")
+        assert any(record.kind=="retract"
+                   for record in records[previous_print+1:sequence_start])
+    unextended = parse_gcode(compile_job(
+        job,model,limits,
+        process=Process(optimize_order=True,first_layer_anchor_overtravel=0)),model)
+    first_layer_turn = sum(unextended[i].axes[3]-unextended[i-1].axes[3]
+                           for i,record in enumerate(unextended)
+                           if record.kind=="print" and record.layer==1)
+    assert first_layer_turn == pytest.approx(720)
+    assert any(record.kind=="retract" and record.layer==1 for record in unextended)
+
+
+def test_z_offset_shifts_every_machine_z_and_clearance():
+    job = job_from_dict(document(layers=1))
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    original = parse_gcode(compile_job(job,model,limits),model)
+    shifted = parse_gcode(compile_job(job,model,limits,
+                                      process=Process(z_offset=1.25)),model)
+    assert len(shifted)==len(original)
+    for before,after in zip(original,shifted):
+        assert after.axes[:2] == pytest.approx(before.axes[:2])
+        assert after.axes[2] == pytest.approx(before.axes[2]+1.25)
+        assert after.axes[3] == pytest.approx(before.axes[3])
+        assert after.extrusion == pytest.approx(before.extrusion)
+    assert shifted[0].axes[2] == pytest.approx(limits.safe_z+1.25)
+
+
+def test_a_travel_speed_override_only_changes_a_travel_feed():
+    job = job_from_dict(document([[[30,0],[30,180]],[[40,270],[40,360]]],1))
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    records = parse_gcode(compile_job(job,model,limits,
+                                      process=Process(a_travel_speed=500)),model)
+    angular_travels = [record for index,record in enumerate(records)
+                       if index and record.kind=="travel"
+                       and record.axes[3] != records[index-1].axes[3]]
+    assert angular_travels
+    assert all(record.feed==pytest.approx(500*60) for record in angular_travels)
+
+
 def test_crown_and_inverse_concentric():
     m = concentric()
     c = Crown(m)
@@ -118,8 +187,9 @@ def test_multi_layer_ring_volume_and_winding():
         expected_r = model.radius(15)+layer*.2
         assert max(abs(r.axes[2]-75-expected_r) for r in records_print) < 1e-5
         rotation = sum(b.axes[3]-a.axes[3] for a,b in zip(records,records[1:]) if b.kind=="print" and b.layer==layer)
-        assert rotation == pytest.approx(360)
+        assert rotation == pytest.approx(375 if layer==1 else 360)
         expected = 2*math.pi*(model.radius(15)+(layer-.5)*.2)*bead_area/(math.pi*.875**2)
+        expected *= 375/360 if layer==1 else 1
         assert sum(r.extrusion for r in records_print) == pytest.approx(expected,abs=1e-4)
     for r in records:
         if r.kind=="travel" and r.axes[3]!=previous.axes[3]:
@@ -176,8 +246,9 @@ def test_reverse_x_profile_compiles_and_previews_physical_coordinates():
     printed = [r.axes for r in records if r.kind=="print"]
     assert all(v[0] == pytest.approx(-130) for v in printed)
     first_print = next(i for i,r in enumerate(records) if r.kind=="print")
-    assert records[first_print-1].axes[3] == pytest.approx(360)
-    assert printed[-1][3] == pytest.approx(0)
+    assert records[first_print-1].axes[3] == pytest.approx(345)
+    assert sum(records[i].axes[3]-records[i-1].axes[3]
+               for i,r in enumerate(records) if r.kind=="print") == pytest.approx(375)
     np.testing.assert_allclose(Crown(model).material(printed)[:,0],30)
     with pytest.raises(ValueError,match="calibration mismatch"):
         parse_gcode(text,forward)
@@ -218,7 +289,7 @@ def test_optimized_ring_moves_seam_without_breaking_turn(sign):
     first = next(i for i,r in enumerate(records) if r.kind=="print")
     last = max(i for i,r in enumerate(records) if r.kind=="print")
     assert records[first-1].axes[3] == pytest.approx(90.)
-    assert records[last].axes[3] == pytest.approx(90.+360.*sign)
+    assert records[last].axes[3] == pytest.approx(90.+375.*sign)
     assert all(r.kind=="print" for r in records[first:last+1])
 
 
