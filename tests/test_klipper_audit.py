@@ -19,13 +19,18 @@ class OfflineQueue:
         return moves
 
 
-def example_move(head, start, end, speed):
+def example_move(head, start, end, speed, surface_distance=None):
     dx,dy,dz,de,da = (b-a for a,b in zip(start,end))
     xyz = math.hypot(dx,dy,dz)
-    distance = xyz or max(abs(de),abs(da))
+    distance = surface_distance or xyz or max(abs(de),abs(da))
     delta = (dx,dy,dz,de,da)
-    return SimpleNamespace(end_pos=end,move_d=distance,is_kinematic_move=bool(xyz),
+    return SimpleNamespace(end_pos=end,move_d=distance,
+                           is_kinematic_move=bool(xyz or surface_distance),
                            axes_d=delta,axes_r=[d/distance for d in delta],
+                           accel=getattr(head,"max_accel",1.),
+                           max_cruise_v2=speed**2,delta_v2=2*distance*getattr(head,"max_accel",1.),
+                           mcr_delta_v2=2*distance*getattr(head,"mcr_pseudo_accel",1.),
+                           min_move_t=distance/speed,
                            accel_t=0.,cruise_t=distance/speed,decel_t=0.,
                            start_v=speed,cruise_v=speed,end_v=speed)
 
@@ -41,7 +46,8 @@ def example_audit(check_extruder):
         Record((1.,0.,1.,20.),.1,600.,1,"print"),
     ]
     return audit_records(records,example_move,OfflineQueue(),
-                         SimpleNamespace(extra_axes=(extruder,rotary)),core)
+                         SimpleNamespace(extra_axes=(extruder,rotary),max_velocity=1000.,
+                                         max_accel=100.,mcr_pseudo_accel=50.),core)
 
 
 def test_report_preserves_mixed_and_a_only_deposition():
@@ -62,6 +68,31 @@ def test_rejected_toolpath_does_not_report_print_time():
     assert report["lookahead_seconds"] is None
 
 
+def test_rotary_surface_distance_avoids_xyz_chord_cross_section_false_rejection():
+    filament_area=math.pi*(1.75/2)**2
+    max_ratio=15./filament_area
+    def check_extruder(move,axis):
+        axis_r=move.axes_r[axis]
+        axis_d=move.axes_d[axis]
+        if axis_r>max_ratio and axis_d>.4*max_ratio:
+            raise PlannerRejection("Move exceeds maximum extrusion")
+    extruder=SimpleNamespace(check_move=check_extruder,max_extrude_ratio=max_ratio,
+                             filament_area=filament_area,nozzle_diameter=.4)
+    rotary=SimpleNamespace(check_move=lambda *args:None,pos_min=None,pos_max=None)
+    core=SimpleNamespace(check_move=lambda *args:None)
+    records=[
+        Record((228.646894,23.862570,167.909273,0.),0.,4800.,1,"start"),
+        Record((228.634746,23.800534,167.948997,-90.250003),3.0082986,
+               3.854543,1,"print",92.972228841),
+    ]
+    report=audit_records(records,example_move,OfflineQueue(),
+        SimpleNamespace(extra_axes=(extruder,rotary),max_velocity=300.,
+                        max_accel=3000.,mcr_pseudo_accel=1500.),core)
+    assert report["stock_rejections"]=={}
+    assert report["worst_xy_move_equivalent_extrusion_mm2"]==pytest.approx(.0778276)
+    assert report["deposition_rate_evaluation"]["target_surface_mm_s"]["median"]==pytest.approx(80.)
+
+
 def test_surface_and_flow_evaluator_exposes_planned_speed_loss():
     records = [
         Record((0.,0.,1.,0.),0.,60.,1,"start"),
@@ -69,8 +100,8 @@ def test_surface_and_flow_evaluator_exposes_planned_speed_loss():
         Record((0.,0.,1.,20.),.4,600.,1,"print",20.),
     ]
 
-    def acceleration_limited_move(head,start,end,speed):
-        move = example_move(head,start,end,speed)
+    def acceleration_limited_move(head,start,end,speed,surface_distance=None):
+        move = example_move(head,start,end,speed,surface_distance)
         if end[4] == 10.:
             # Simulate a short move whose native trapezoid takes twice the
             # emitted-feed duration after acceleration and deceleration.
@@ -83,7 +114,8 @@ def test_surface_and_flow_evaluator_exposes_planned_speed_loss():
     rotary = SimpleNamespace(check_move=lambda *args:None,pos_min=None,pos_max=None)
     report = audit_records(
         records,acceleration_limited_move,OfflineQueue(),
-        SimpleNamespace(extra_axes=(extruder,rotary)),
+        SimpleNamespace(extra_axes=(extruder,rotary),max_velocity=1000.,
+                        max_accel=100.,mcr_pseudo_accel=50.),
         SimpleNamespace(check_move=lambda *args:None))
     rates = report["deposition_rate_evaluation"]
     assert rates["status"] == "available"
@@ -111,8 +143,8 @@ def test_continuous_crown_ring_reduces_time_weighted_surface_rate_variation():
             records.append(Record((0.,0.,1.,angle),.1/segments,
                                   target_a_speed*60,1,"print",surface))
 
-        def planned_a_move(head,start,end,speed):
-            move = example_move(head,start,end,speed)
+        def planned_a_move(head,start,end,speed,surface_distance=None):
+            move = example_move(head,start,end,speed,surface_distance)
             peak = min(speed,math.sqrt(acceleration*move.move_d))
             ramp_distance = peak*peak/acceleration
             cruise_distance = max(0.,move.move_d-ramp_distance)

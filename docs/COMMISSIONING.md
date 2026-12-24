@@ -238,12 +238,24 @@ The slicer page now starts with those recovered values while retaining file
 metadata for layer count and geometry, the one-bead cuff overlap, the 10°/s A
 junction default, and the registered acceleration limit.
 
-The offline Klipper estimate rejects 238 moves in this supplied dry G-code
-with `Move exceeds maximum extrusion`. These are near-pure rotary deposition
-segments: their material-surface distance is much longer than their XYZ
-displacement, so the stock cross-section guard evaluates extrusion against
-the small XYZ distance. The page now reports the first rejected record and
-its planner detail. No extrusion limit or Klipper code was changed to clear
-the rejection, and printable upload remains blocked until a rotary-aware
-planner check can use material-surface distance while preserving ordinary
-extrusion checks. This was an offline audit only; no printer motion occurred.
+The initial offline Klipper run reproduced 238 `Move exceeds maximum
+extrusion` rejections. Near-pure rotary segments carried the correct E for
+their material-surface distance, but stock Klipper divided it by the much
+shorter XYZ chord. The print export now emits each annotated deposition move
+as `CYL_G1 L=<surface_mm>` with a feed converted to surface units. The loaded
+scanner extra applies that one-move metric to Klipper's native move ratios,
+limits, and lookahead; normal `G1` behavior is unchanged. `CYL_G1` requires an
+active `CYL_PRINT_BEGIN` and rejects a claimed distance beyond the configured
+rotary-radius envelope.
+
+On the development host, the entire supplied dry G-code (128,090 records,
+124,824 deposition moves) was rerun through Klipper revision
+`9ef7a5b018ce7e5c35ea1a5f25ffe332d9bf9247` using the supplied profile and a
+local planner fixture with the reported 15 mm² cross-section limit, 0.4 mm
+nozzle, 1.75 mm filament, and 600°/s A limit. The planner accepted every move;
+worst modeled material cross-section was 0.0785 mm². The export conversion
+also produced exactly 124,824 guarded `CYL_G1` moves. The full offline suite
+passed 92 tests; the existing socket-binding web test was deselected because
+the workspace blocks listener binding. No printer motion occurred. The code
+has not been deployed to the printer, so runtime loading and physical print
+behavior remain unverified.

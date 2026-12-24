@@ -21,6 +21,89 @@ def scan_path(filename):
     return os.path.abspath(os.path.expanduser(filename))
 
 
+def apply_surface_distance(move, toolhead, distance):
+    """Use material distance as Klipper's scalar move metric for CYL_G1."""
+    if not math.isfinite(distance) or distance <= 0. or not any(move.axes_d):
+        raise ValueError("Invalid rotary surface move distance")
+    speed = min(math.sqrt(max(0., move.max_cruise_v2)), toolhead.max_velocity)
+    if not math.isfinite(speed) or speed <= 0.:
+        raise ValueError("Invalid rotary surface move speed")
+    max_radius = getattr(toolhead,"_cyl_probe_surface_max_radius",None)
+    if max_radius is None or not math.isfinite(max_radius) or max_radius <= 0.:
+        raise ValueError("Rotary surface radius is unavailable")
+    xyz_distance = math.sqrt(sum(delta*delta for delta in move.axes_d[:3]))
+    angle_distance = abs(move.axes_d[4]) if len(move.axes_d) > 4 else 0.
+    possible_surface_distance = xyz_distance + max_radius*math.radians(angle_distance)
+    if distance > possible_surface_distance + max(.05,possible_surface_distance*.001):
+        raise ValueError("CYL_G1 surface distance exceeds the configured rotary envelope")
+    move.is_kinematic_move = True
+    move.accel = toolhead.max_accel
+    move.move_d = distance
+    move.axes_r = [delta/distance for delta in move.axes_d]
+    move.max_cruise_v2 = speed*speed
+    move.min_move_t = distance/speed
+    move.delta_v2 = 2.*distance*move.accel
+    move.mcr_delta_v2 = 2.*distance*toolhead.mcr_pseudo_accel
+    move._cyl_probe_surface_move = True
+
+
+def install_surface_move_support(toolhead_module):
+    """Add a one-move metric override; ordinary Klipper moves stay identical."""
+    base = toolhead_module.Move
+    if getattr(base, "_cyl_probe_surface_aware", False):
+        return
+
+    class SurfaceAwareMove(base):
+        _cyl_probe_surface_aware = True
+
+        def __init__(self, toolhead, start_pos, end_pos, speed):
+            distance = getattr(toolhead, "_cyl_probe_surface_distance", None)
+            if distance is not None:
+                toolhead._cyl_probe_surface_distance = None
+            super().__init__(toolhead, start_pos, end_pos, speed)
+            if distance is not None:
+                apply_surface_distance(self, toolhead, distance)
+
+        def calc_junction(self, prev_move):
+            current_surface = getattr(self, "_cyl_probe_surface_move", False)
+            previous_surface = getattr(prev_move, "_cyl_probe_surface_move", False)
+            if not current_surface and not previous_surface:
+                return super().calc_junction(prev_move)
+            if current_surface != previous_surface:
+                self.max_start_v2 = 0.
+                self.max_mcr_start_v2 = 0.
+                return
+            # Retain Klipper's XYZ cornering limit using unit XYZ tangents.
+            # The move scalar is now surface millimeters, so axes_r[:3] is
+            # scaled by XYZ/surface and cannot be used as a direction cosine.
+            self_xyz = math.sqrt(sum(value*value for value in self.axes_d[:3]))
+            prev_xyz = math.sqrt(sum(value*value for value in prev_move.axes_d[:3]))
+            if self_xyz and prev_xyz:
+                self.axes_r[:3] = [value/self_xyz for value in self.axes_d[:3]]
+                prev_move.axes_r[:3] = [value/prev_xyz for value in prev_move.axes_d[:3]]
+                try:
+                    return super().calc_junction(prev_move)
+                finally:
+                    self.axes_r[:3] = [value/self.move_d for value in self.axes_d[:3]]
+                    prev_move.axes_r[:3] = [value/prev_move.move_d
+                                            for value in prev_move.axes_d[:3]]
+            if bool(self_xyz) != bool(prev_xyz):
+                self.max_start_v2 = 0.
+                self.max_mcr_start_v2 = 0.
+                return
+            extra_limits = [axis.calc_junction(prev_move, self, index+3)
+                            for index, axis in enumerate(self.toolhead.extra_axes)]
+            max_start_v2 = min(
+                [self.max_cruise_v2, prev_move.max_cruise_v2,
+                 prev_move.next_junction_v2,
+                 prev_move.max_start_v2+prev_move.delta_v2] + extra_limits)
+            self.max_start_v2 = max_start_v2
+            self.max_mcr_start_v2 = min(
+                max_start_v2, prev_move.max_mcr_start_v2+prev_move.mcr_delta_v2)
+
+    toolhead_module.Move = SurfaceAwareMove
+
+
 def read_scan_csv(path):
     with open(path,newline="") as stream:
         reader = csv.reader(stream)
@@ -219,7 +302,8 @@ class CylProbeScan:
             ("CYL_SCAN_RUN",self.run),("CYL_SCAN_STATUS",self.status),
             ("CYL_SCAN_DUMP",self.dump),("CYL_SCAN_LOAD",self.load_scan),
             ("CYL_FIT",self.fit_scan),("CYL_PRINT_ARM",self.print_arm),
-            ("CYL_PRINT_BEGIN",self.print_begin),("CYL_PRINT_END",self.print_end)):
+            ("CYL_PRINT_BEGIN",self.print_begin),("CYL_PRINT_END",self.print_end),
+            ("CYL_G1",self.print_g1)):
             self.gcode.register_command(name,func)
 
     def _validate_settings(self, values, complete=False):
@@ -326,6 +410,9 @@ class CylProbeScan:
                     completed_scan=self.loaded_scan or completed)
 
     def _install_guards(self):
+        toolhead_module = sys.modules.get("toolhead")
+        if toolhead_module is not None:
+            install_surface_move_support(toolhead_module)
         # Wrap only existing commands after all config objects are initialized.
         # Never replace emergency stop or cancel commands.
         for name in self.BLOCKED:
@@ -391,14 +478,38 @@ class CylProbeScan:
         except (ValueError,AttributeError,IndexError) as error:
             raise gcmd.error(str(error))
         self.print_corner = (rotary,rotary.instant_corner_v,rotary.gaxis_limit_accel)
+        th._cyl_probe_surface_max_radius = getattr(self,"radius",60.)
         self.rotary.instant_corner_v = corner
         self.rotary.gaxis_limit_accel = requested_a_accel
         self.gcode.run_script_from_command("M220 S100\nM221 S100")
 
     def print_end(self,gcmd):
         self.gcode.run_script_from_command("M400\nTURN_OFF_HEATERS\nM107")
+        toolhead = self.printer.lookup_object("toolhead")
+        toolhead._cyl_probe_surface_distance = None
+        toolhead._cyl_probe_surface_max_radius = None
         self._restore_print_limits(clear=True)
         self.print_armed = False
+
+    def print_g1(self,gcmd):
+        if self.print_corner is None:
+            raise gcmd.error("CYL_G1 requires an active CYL_PRINT_BEGIN")
+        try:
+            distance = gcmd.get_float("L",None)
+            extrusion = gcmd.get_float("E",None)
+            if (distance is None or not math.isfinite(distance) or distance <= 0.
+                    or extrusion is None or not math.isfinite(extrusion) or extrusion <= 0.):
+                raise ValueError("CYL_G1 requires positive surface distance and extrusion")
+            toolhead = self.printer.lookup_object("toolhead")
+            if getattr(toolhead,"_cyl_probe_surface_distance",None) is not None:
+                raise ValueError("Nested CYL_G1 surface move")
+            toolhead._cyl_probe_surface_distance = distance
+            try:
+                self.printer.lookup_object("gcode_move").cmd_G1(gcmd)
+            finally:
+                toolhead._cyl_probe_surface_distance = None
+        except (ValueError,TypeError) as error:
+            raise gcmd.error(str(error))
 
     def _print_cancel(self,gcmd,ordinary):
         if self.print_corner is None:
@@ -471,8 +582,8 @@ class CylProbeScan:
                 if rotary not in axes or rotary.get_axis_gcode_id() != "A":
                     raise ValueError("Register configured rotary stepper as A first")
                 idx = axes.index(rotary)
-                if idx < 4:
-                    raise ValueError("Unexpected A index")
+                if idx != 4:
+                    raise ValueError("Rotary A must be the first extra axis after E")
         offsets = probe.get_offsets()
         if len(offsets) != 3 or not all(math.isfinite(v) for v in offsets):
             raise ValueError("Invalid probe offsets")

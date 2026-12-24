@@ -24,6 +24,7 @@ def native_planner(klipper_tree, settings):
     if str(klippy) not in sys.path:
         sys.path.insert(0,str(klippy))
     import toolhead
+    from klipper_extras.cyl_probe_scan import install_surface_move_support
     from kinematics.corexy import CoreXYKinematics
     from kinematics.extruder import PrinterExtruder
     from extras.manual_stepper import ManualStepper
@@ -69,7 +70,17 @@ def native_planner(klipper_tree, settings):
         mcr_pseudo_accel=accel*(1.-printer.get("minimum_cruise_ratio",.5)),
         extra_axes=(extruder,rotary),
     )
-    return toolhead.Move,toolhead.LookAheadQueue(),head,core
+    head._cyl_probe_surface_max_radius = a.get("surface_radius_max",60.)
+    install_surface_move_support(toolhead)
+    def make_move(head,start,end,speed,surface_distance=None):
+        if surface_distance is None:
+            return toolhead.Move(head,start,end,speed)
+        head._cyl_probe_surface_distance = surface_distance
+        try:
+            return toolhead.Move(head,start,end,speed)
+        finally:
+            head._cyl_probe_surface_distance = None
+    return make_move,toolhead.LookAheadQueue(),head,core
 
 
 def audit_records(records, make_move, lookahead, head, core):
@@ -158,25 +169,33 @@ def audit_records(records, make_move, lookahead, head, core):
 
     for index, record in enumerate(records[1:],2):
         x,y,z,a = record.axes
-        move = make_move(head,position,(x,y,z,position[3]+record.extrusion,a),record.feed/60.)
-        position = move.end_pos
+        end = (x,y,z,position[3]+record.extrusion,a)
+        start = position
+        speed = record.feed/60.
+        move = make_move(head,start,end,speed)
         if not move.move_d:
+            position = move.end_pos
             continue
+        target_seconds = move.move_d/speed
+        target_surface_rate = None
+        if record.kind == "print" and record.surface_distance is not None:
+            target_surface_rate = record.surface_distance/target_seconds
+            move = make_move(head,start,end,target_surface_rate,record.surface_distance)
+        position = move.end_pos
         dx,dy,dz,de,da = move.axes_d
         move.audit_phase = (("z_travel" if dz else "a_travel" if da else "xy_travel")
                             if record.kind=="travel" else record.kind)
         if record.kind == "print" and record.surface_distance is not None:
-            target_seconds = move.move_d/(record.feed/60.)
             if target_seconds > 0.:
                 move.audit_surface_distance = record.surface_distance
-                move.audit_target_surface_rate = record.surface_distance/target_seconds
+                move.audit_target_surface_rate = target_surface_rate
                 move.audit_flow_volume = record.extrusion*extruder.filament_area
                 move.audit_target_seconds = target_seconds
-                move.audit_command_speed = record.feed/60.
+                move.audit_command_speed = target_surface_rate
                 move.audit_record = index
                 move.audit_layer = record.layer
         rotary_degrees += abs(da)
-        nominal_time += move.move_d/(record.feed/60.)
+        nominal_time += target_seconds
         if record.kind == "print":
             deposition["xyz_and_a" if move.is_kinematic_move and da else
                        "xyz_only" if move.is_kinematic_move else "a_only"] += 1

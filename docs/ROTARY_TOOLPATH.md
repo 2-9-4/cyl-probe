@@ -130,12 +130,14 @@ deceleration phases. Use these measurements to compare surface speed and
 rotary acceleration choices before producing printable G-code. They do not
 model pressure advance, melt response or actual motor behavior.
 When Klipper rejects moves, the page also shows the first rejected record,
-layer, XYZA position and planner detail. The supplied job still hits the stock
-maximum-extrusion check on near-pure rotary deposition segments: Klipper sees
-their small XYZ displacement while the material-surface segment is much
-longer. The speed and flow defaults do not clear that rejection, so printable
-upload remains blocked until the planner can evaluate rotary surface distance
-without weakening ordinary extrusion checks.
+layer, XYZA position and planner detail. Printable rotary deposition now uses
+the guarded `CYL_G1` command with the compiler's material-surface distance.
+Klipper scales E, A, and XYZ ratios against that distance for velocity,
+acceleration, and extrusion cross-section checks. Ordinary `G1` moves retain
+the stock metric. `CYL_G1` is accepted only during an operator-armed rotary
+print, and its distance is bounded by the machine-space chord plus the
+configured maximum rotary radius. The offline estimate exercises this same
+move wrapper.
 
 **Optimize stroke order and ring seams** chooses nearby endpoints using XY, A and
 Z travel time. The final direction choice uses the full XYZ/A reposition cost,

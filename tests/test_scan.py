@@ -1,6 +1,8 @@
+import math
 from types import SimpleNamespace
 import pytest
-from klipper_extras.cyl_probe_scan import bounded_probe, nominal_plan, CylProbeScan
+from klipper_extras.cyl_probe_scan import (bounded_probe, nominal_plan, CylProbeScan,
+                                           install_surface_move_support)
 from cyl_probe.fixtures import plan
 import numpy as np
 
@@ -141,6 +143,57 @@ class FakeCommand:
     def get(self,k,default=None): return self.params.get(k,default)
     def respond_info(self,s): self.messages.append(s)
     def error(self,s): return RuntimeError(s)
+
+
+def test_surface_move_metric_is_scoped_and_keeps_native_axis_ratios():
+    class NativeMove:
+        def __init__(self,toolhead,start,end,speed):
+            self.toolhead=toolhead
+            self.axes_d=[b-a for a,b in zip(start,end)]
+            xyz=math.sqrt(sum(delta*delta for delta in self.axes_d[:3]))
+            self.move_d=xyz or max(abs(delta) for delta in self.axes_d[3:])
+            self.is_kinematic_move=bool(xyz)
+            self.accel=toolhead.max_accel if xyz else 99999999.
+            self.max_cruise_v2=min(speed,toolhead.max_velocity)**2
+            self.min_move_t=self.move_d/math.sqrt(self.max_cruise_v2)
+            self.axes_r=[delta/self.move_d for delta in self.axes_d]
+            self.delta_v2=2*self.move_d*self.accel
+            self.mcr_delta_v2=2*self.move_d*toolhead.mcr_pseudo_accel
+            self.max_start_v2=0.
+            self.max_mcr_start_v2=0.
+            self.next_junction_v2=1e9
+        def calc_junction(self,previous):
+            self.native_junction_called=True
+
+    extra=SimpleNamespace(calc_junction=lambda previous,current,index:1e9)
+    th=SimpleNamespace(max_velocity=300.,max_accel=1000.,mcr_pseudo_accel=500.,
+                       extra_axes=(extra,extra),_cyl_probe_surface_max_radius=60.)
+    module=SimpleNamespace(Move=NativeMove)
+    install_surface_move_support(module)
+
+    ordinary=module.Move(th,(0.,0.,1.,0.,0.),(1.,0.,1.,0.,0.),20.)
+    assert ordinary.move_d==1.
+    assert not getattr(ordinary,"_cyl_probe_surface_move",False)
+
+    th._cyl_probe_surface_distance=92.972228841
+    rotary=module.Move(th,(228.646894,23.862570,167.909273,0.,0.),
+                       (228.634746,23.800534,167.948997,3.0082986,-90.250003),80.)
+    assert th._cyl_probe_surface_distance is None
+    assert rotary.move_d==pytest.approx(92.972228841)
+    assert rotary.is_kinematic_move
+    assert rotary.axes_r[3]==pytest.approx(3.0082986/92.972228841)
+    assert rotary.min_move_t==pytest.approx(92.972228841/80.)
+    th._cyl_probe_surface_distance=200.
+    with pytest.raises(ValueError,match="configured rotary envelope"):
+        module.Move(th,(228.646894,23.862570,167.909273,0.,0.),
+                    (228.634746,23.800534,167.948997,3.0082986,-90.250003),80.)
+
+    th._cyl_probe_surface_distance=1.
+    forward=module.Move(th,(0.,0.,1.,0.,0.),(1.,0.,1.,0.,0.),20.)
+    th._cyl_probe_surface_distance=1.
+    reverse=module.Move(th,(1.,0.,1.,0.,0.),(0.,0.,1.,0.,0.),20.)
+    reverse.calc_junction(forward)
+    assert reverse.max_start_v2==0.
 
 
 def test_cyl_fit_uses_buffered_rows_and_configured_seed(monkeypatch):
@@ -623,11 +676,11 @@ def test_print_begin_checks_registered_angle_after_loading_probe_objects(angle):
     scanner.fixture_installed = True
     scanner.a_accel = 50.
     scanner.rotary = SimpleNamespace(instant_corner_v=1.,gaxis_limit_accel=40.)
-    toolhead = object()
+    toolhead = SimpleNamespace()
     scanner._objects = lambda: (toolhead, object(), object(), 4, 0.)
     scanner._state = lambda *args: ((20., 35., 172., 0., angle), {})
     scanner._watch_motors = lambda th: None
-    objects = {"gcode_move": SimpleNamespace(base_position=[0.] * 5)}
+    objects = {"toolhead":toolhead,"gcode_move": SimpleNamespace(base_position=[0.] * 5)}
     scanner.printer = SimpleNamespace(lookup_object=objects.get)
     commands = []
     scanner.gcode = SimpleNamespace(run_script_from_command=commands.append)
@@ -667,6 +720,24 @@ def test_print_begin_rejects_rotary_acceleration_above_registered_limit():
         scanner.print_begin(FakeCommand(Z=172.,A=0.,JUNCTION=2.,A_ACCEL=41.))
     assert scanner.rotary.gaxis_limit_accel == 40.
     assert not commands
+
+
+def test_cyl_g1_requires_print_mode_and_scopes_surface_distance():
+    scanner=object.__new__(CylProbeScan)
+    scanner.print_corner=None
+    with pytest.raises(RuntimeError,match="active CYL_PRINT_BEGIN"):
+        scanner.print_g1(FakeCommand(L=10.,E=.3))
+
+    toolhead=SimpleNamespace(_cyl_probe_surface_distance=None)
+    seen=[]
+    gcode_move=SimpleNamespace(cmd_G1=lambda command: seen.append(
+        toolhead._cyl_probe_surface_distance))
+    scanner.print_corner=(object(),1.,100.)
+    scanner.printer=SimpleNamespace(lookup_object=lambda name:
+        {"toolhead":toolhead,"gcode_move":gcode_move}[name])
+    scanner.print_g1(FakeCommand(L=92.97,E=3.0))
+    assert seen==[92.97]
+    assert toolhead._cyl_probe_surface_distance is None
 
 
 def test_invalidate_restores_temporary_print_acceleration_and_corner_limit():

@@ -10,7 +10,7 @@ import pytest
 
 from cyl_probe.fixtures import synthetic
 from cyl_probe.print_export import executable_gcode
-from cyl_probe.toolpath import job_from_dict, limits_from_dict, read_object
+from cyl_probe.toolpath import Process, compile_job, job_from_dict, limits_from_dict, read_object
 from cyl_probe.web import Moonraker, PreviewServer, Profiles, print_options
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -80,6 +80,19 @@ def test_rotary_acceleration_is_bounded_and_carried_into_print_start():
     output = executable_gcode(text,model,210,0,10,800)
     assert "CYL_PRINT_BEGIN Z=" in output
     assert "A_ACCEL=800.000000" in output.splitlines()[1]
+
+
+def test_print_export_uses_surface_distance_for_rotary_deposition():
+    job = job_from_dict(json.loads((EXAMPLES/"grid.cylpath.json").read_text()))
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    model,_ = synthetic()
+    dry = compile_job(job,model,limits,process=Process(flow=.98))
+    output = executable_gcode(dry,model,210,0)
+    print_moves = [line for line in output.splitlines() if line.startswith("CYL_G1 ")]
+    assert print_moves
+    assert all(" L=" in line and " E" in line and " F" in line for line in print_moves)
+    assert not any(line.startswith("G1 ") and "surface_mm=" in line
+                   for line in output.splitlines())
 
 
 def test_old_loaded_scanner_keeps_slicer_compatible_without_accel_override():
