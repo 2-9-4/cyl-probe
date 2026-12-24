@@ -124,6 +124,59 @@ def test_first_layer_theta_overtravel_is_layer_scoped_and_retracts_between_lines
     assert any(record.kind=="retract" and record.layer==1 for record in unextended)
 
 
+def test_cuffs_print_before_axial_strokes_and_axial_strokes_stop_at_anchor_depth():
+    doc = document([[[15,0],[215,0]],[[15,90],[215,90]]],2)
+    doc["print"]["anchor_ring_width_mm"] = 2
+    job = job_from_dict(doc)
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job,model,limits,process=Process(cuff_anchor_distance=1))
+    records = parse_gcode(text,model)
+    material = Crown(model).material([record.axes for record in records])[:,0]
+    groups=[]
+    for index,record in enumerate(records):
+        if record.kind != "print":
+            continue
+        if not groups or groups[-1][-1][0] != index-1:
+            groups.append([])
+            groups[-1].append((index-1,material[index-1]))
+        groups[-1].append((index,material[index]))
+
+    for layer in (1,2):
+        layer_groups = [group for group in groups
+                        if records[group[0][0]+1].layer == layer]
+        # A 2 mm cuff band produces six circumference passes at each end.
+        assert len(layer_groups) == 14
+        assert all(max(value for _,value in group)-min(value for _,value in group) < .01
+                   for group in layer_groups[:12])
+        body = layer_groups[12:]
+        assert all(max(value for _,value in group)-min(value for _,value in group) > 100
+                   for group in body)
+        assert min(value for group in body for _,value in group) == pytest.approx(16)
+        assert max(value for group in body for _,value in group) == pytest.approx(214)
+
+
+def test_cuff_anchor_depth_defaults_to_one_bead_and_stays_inside_band():
+    doc = document([[[15,0],[215,0]]],1)
+    doc["print"]["anchor_ring_width_mm"] = 2
+    job = job_from_dict(doc)
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    records = parse_gcode(compile_job(job,model,limits),model)
+    material = Crown(model).material([record.axes for record in records])[:,0]
+    body = [value for index,record in enumerate(records)
+            if record.kind=="print" and index and
+            abs(material[index]-material[index-1])>100
+            for value in (material[index-1],material[index])]
+    assert min(body) == pytest.approx(15+2-job.width)
+    assert max(body) == pytest.approx(215-2+job.width)
+    with pytest.raises(ValueError,match="cannot exceed anchor-ring width"):
+        compile_job(job,model,limits,process=Process(cuff_anchor_distance=2.01))
+    with pytest.raises(ValueError,match="requires anchor-ring bands"):
+        compile_job(job_from_dict(document(layers=1)),model,limits,
+                    process=Process(cuff_anchor_distance=.5))
+
+
 def test_z_offset_shifts_every_machine_z_and_clearance():
     job = job_from_dict(document(layers=1))
     model = concentric()

@@ -148,14 +148,18 @@ checkbox still selects `alternate_theta_axial` for older files.
 
 A positive `anchor_ring_width_mm` creates overlapping full-theta ring paths
 inside bands of that axial width at both ends of the design. These bands are
-added to every layer regardless of its selected grid orientation. Ring center
-spacing is 80% of bead width to overlap neighboring passes; use zero to
-disable the bands. The two bands must not overlap each other. Complete
-first-layer theta paths, including anchor rings, extend 15° past one full turn
-by default (375° total); set the overtravel field to zero for 360°. Later-layer
-rings remain 360°. The compiler applies the configured retract before
-repositioning between first-layer theta lines, including when nearby-path
-optimization is enabled.
+added to every layer regardless of its selected grid orientation, and their
+passes run before the other paths on each layer. Ring center spacing is 80% of
+bead width to overlap neighboring passes; use zero to disable the bands. The
+two bands must not overlap each other. Axial strokes are clipped at these
+bands. **Cuff anchoring distance** sets the maximum distance an axial stroke
+can enter each band, measured inward from the band's inner edge. The web
+setting defaults to one bead width when cuffs are present and must not exceed
+the ring-band width. Complete first-layer theta paths, including anchor rings,
+extend 15° past one full turn by default (375° total); set the overtravel field
+to zero for 360°. Later-layer rings remain 360°. The compiler applies the
+configured retract before repositioning between first-layer theta lines,
+including when nearby-path optimization is enabled.
 
 **No Z hop for travels under (mm)** defaults to 8 mm of modeled surface
 distance between consecutive strokes. Shorter travels retract and reposition

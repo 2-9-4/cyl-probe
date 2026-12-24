@@ -80,10 +80,13 @@ Current slicer behavior includes:
   deposited material. Enter 0 to lift between every stroke.
 - `layer_pattern` metadata supports `alternate_theta_axial` and
   `alternate_theta_full`. Positive `anchor_ring_width_mm` adds ring bands at
-  both ends on every layer. The companion LineStudio PR was still open at
-  this handoff, so its exporter must emit those fields before its controls
-  appear in new `.cylpath.json` files. The web checkbox remains available for
-  the theta/axial pattern.
+  both ends on every layer; those cuff passes print before the other paths on
+  each layer. Axial strokes are clipped at the cuff bands. The **Cuff
+  anchoring distance** setting caps how far strokes can enter the bands from
+  their inner edges, and defaults to one bead width when cuffs are present.
+  The companion LineStudio PR was still open at this handoff, so its exporter
+  must emit those fields before its controls appear in new `.cylpath.json`
+  files. The web checkbox remains available for the theta/axial pattern.
 
 ### Large preview jobs
 

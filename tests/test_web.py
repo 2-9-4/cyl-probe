@@ -56,6 +56,15 @@ def test_print_options_expose_rotary_travel_anchor_and_z_controls():
     assert process.first_layer_anchor_overtravel == 22.5
     assert process.z_offset == -.75
 
+    cuff_doc = json.loads((EXAMPLES/"grid.cylpath.json").read_text())
+    cuff_doc["print"]["anchor_ring_width_mm"] = 4
+    cuff_job = job_from_dict(cuff_doc)
+    _,_,default_process = print_options(cuff_job,limits,{})
+    assert default_process.cuff_anchor_distance == pytest.approx(cuff_job.width)
+    _,_,custom_process = print_options(
+        cuff_job,limits,{"cuff_anchor_distance_mm":1.25})
+    assert custom_process.cuff_anchor_distance == 1.25
+
 
 def test_rotary_acceleration_is_bounded_and_carried_into_print_start():
     job = job_from_dict(json.loads((EXAMPLES/"grid.cylpath.json").read_text()))

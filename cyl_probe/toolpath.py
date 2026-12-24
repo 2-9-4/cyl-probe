@@ -141,6 +141,7 @@ class Process:
     a_accel: float | None = None
     z_offset: float = 0.0
     first_layer_anchor_overtravel: float = 15.0
+    cuff_anchor_distance: float | None = None
 
 
 def limits_from_dict(doc):
@@ -310,6 +311,15 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
     z_offset = number(process.z_offset, "Z offset", -10, 10)
     anchor_overtravel = number(
         process.first_layer_anchor_overtravel, "first-layer anchor overtravel", 0, 90)
+    if process.cuff_anchor_distance is None:
+        cuff_anchor_distance = min(job.width, job.anchor_ring_width) if job.anchor_ring_width else 0.
+    else:
+        cuff_anchor_distance = number(
+            process.cuff_anchor_distance, "cuff anchoring distance", 0)
+    if cuff_anchor_distance and not job.anchor_ring_width:
+        raise ValueError("cuff anchoring distance requires anchor-ring bands")
+    if cuff_anchor_distance > job.anchor_ring_width:
+        raise ValueError("cuff anchoring distance cannot exceed anchor-ring width")
     a_travel_speed = number(
         limits.a_speed if process.a_travel_speed is None else process.a_travel_speed,
         "A travel speed", .1, 600)
@@ -503,6 +513,115 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                 result.pop(-2)
         return tuple(result)
 
+    def clip_path_to_cuff_edges(path):
+        """Keep axial centerlines inside the body, with the requested cuff overlap.
+
+        The cuff bands occupy [start, start+width] and [end-width, end].
+        Axial paths reach into each band by cuff_anchor_distance from its
+        inner edge. Segment interpolation preserves diagonal entry points.
+        """
+        if not job.anchor_ring_width:
+            return (path,)
+        low = job.start + job.anchor_ring_width - cuff_anchor_distance
+        high = job.end - job.anchor_ring_width + cuff_anchor_distance
+        pieces = []
+        current = []
+
+        def finish():
+            nonlocal current
+            if len(current) >= 2 and current[0] != current[-1]:
+                pieces.append(tuple(current))
+            current = []
+
+        def append_segment(first, last):
+            if current and max(abs(current[-1][i]-first[i]) for i in (0, 1)) <= 1e-9:
+                if max(abs(current[-1][i]-last[i]) for i in (0, 1)) > 1e-12:
+                    current.append(last)
+            else:
+                finish()
+                current.extend((first, last))
+
+        for first, last in zip(path, path[1:]):
+            delta = last[0]-first[0]
+            if abs(delta) <= 1e-12:
+                if low-1e-9 <= first[0] <= high+1e-9:
+                    append_segment(first, last)
+                else:
+                    finish()
+                continue
+            t_low = (low-first[0])/delta
+            t_high = (high-first[0])/delta
+            t0 = max(0., min(t_low, t_high))
+            t1 = min(1., max(t_low, t_high))
+            if t0 <= t1+1e-12:
+                def interpolate(t):
+                    return (first[0]+t*delta, first[1]+t*(last[1]-first[1]))
+                append_segment(interpolate(t0), interpolate(t1))
+            else:
+                finish()
+            if t1 < 1.-1e-12:
+                finish()
+        finish()
+        return tuple(pieces)
+
+    def emit_path(path, is_anchor, layer, nozzle_h, bead_h):
+        nonlocal printed_path, previous_material_end
+        if layer == 1 and not is_anchor:
+            path,is_overtravel = overtravel_ring(path,anchor_overtravel)
+        else:
+            is_overtravel = False
+        path = merge_collinear_points(path)
+        reference = prev[3] if prev is not None else limits.initial_a
+        path,shift = bounded_orientation(path,reference)
+        path = [(s,a+shift) for s,a in path]
+        start = crown.point(*path[0],nozzle_h)
+        same_point = (not (is_anchor or is_overtravel) and
+                      (process.optimize_order or process.travel_margin is not None)
+                      and prev is not None and np.max(np.abs(prev-start))<=1e-8)
+        if not same_point:
+            clearance = limits.safe_z
+            if prev is None:
+                v = start.copy(); v[2] = clearance; v[3] = limits.initial_a
+                travel(v,layer)
+            else:
+                travel_distance = (surface_length(
+                    model,previous_material_end,path[0],nozzle_h)
+                    if previous_material_end is not None else math.inf)
+                if travel_distance < process.no_hop_under_mm:
+                    clearance = float(prev[2])
+                elif process.travel_margin is not None:
+                    clearance = sweep.travel_z(prev,start,limits.safe_z,process.travel_margin)
+                if limits.retract:
+                    emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
+                v = prev.copy(); v[2] = clearance
+                travel(v,layer)
+            v = prev.copy(); v[3] = start[3]
+            travel(v,layer)
+            v = start.copy(); v[2] = clearance
+            travel(v,layer); travel(start,layer)
+            if limits.retract and printed_path:
+                emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
+        endpoint = start
+        for p,q in zip(path,path[1:]):
+            for target,length in subdivide(crown,p,q,nozzle_h,bead_h,endpoint):
+                endpoint = target
+                if length <= 1e-10:
+                    continue
+                xyz = math.dist(target[:3],prev[:3])
+                da = abs(target[3]-prev[3])
+                dz = abs(target[2]-prev[2])
+                volume = length*bead_area
+                seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
+                              dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
+                # Candidate stock-Klipper timing only; pure rotary
+                # extrusion/lookahead/PA are intentionally not qualified.
+                distance = xyz if xyz >= 1e-9 else max(da,volume/area)
+                if distance <= 1e-8:
+                    raise ValueError("material segment maps to no machine motion")
+                emit(target,volume/area,60*distance/seconds,layer,"print",length)
+        previous_material_end = path[-1]
+        printed_path = True
+
     for layer in range(1, job.layers+1):
         surface_speed = ((process.first_layer_speed or job.speed)
                          if layer==1 else job.speed)
@@ -532,71 +651,25 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             + make_anchor_band(job.end - job.anchor_ring_width, job.end,
                                anchor_overtravel if layer == 1 else 0.0)
         )
-        if process.optimize_order:
-            ordered = order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,
-                                  process.travel_margin,a_travel_speed)
-            paths = [(path,False) for path in ordered] + [
-                (path,True) for path in anchor_paths]
-        else:
-            paths = ([(path,False) for path in layer_paths]
-                     + [(path,True) for path in anchor_paths])
-        for path,is_anchor in paths:
-            if layer == 1 and not is_anchor:
-                path,is_overtravel = overtravel_ring(path,anchor_overtravel)
+        body_paths = []
+        for path in layer_paths:
+            kind = classify_path(path)
+            if kind == "axial":
+                body_paths.extend(clip_path_to_cuff_edges(path))
             else:
-                is_overtravel = False
-            path = merge_collinear_points(path)
-            initial = crown.point(*path[0],nozzle_h)
-            reference = prev[3] if prev is not None else limits.initial_a
-            path,shift = bounded_orientation(path,reference)
-            path = [(s,a+shift) for s,a in path]
-            start = crown.point(*path[0],nozzle_h)
-            same_point = (not (is_anchor or is_overtravel) and
-                          (process.optimize_order or process.travel_margin is not None)
-                          and prev is not None and np.max(np.abs(prev-start))<=1e-8)
-            if not same_point:
-                clearance = limits.safe_z
-                if prev is None:
-                    v = start.copy(); v[2] = clearance; v[3] = limits.initial_a
-                    travel(v,layer)
-                else:
-                    travel_distance = (surface_length(
-                        model,previous_material_end,path[0],nozzle_h)
-                        if previous_material_end is not None else math.inf)
-                    if travel_distance < process.no_hop_under_mm:
-                        clearance = float(prev[2])
-                    elif process.travel_margin is not None:
-                        clearance = sweep.travel_z(prev,start,limits.safe_z,process.travel_margin)
-                    if limits.retract:
-                        emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
-                    v = prev.copy(); v[2] = clearance
-                    travel(v,layer)
-                v = prev.copy(); v[3] = start[3]
-                travel(v,layer)
-                v = start.copy(); v[2] = clearance
-                travel(v,layer); travel(start,layer)
-                if limits.retract and printed_path:
-                    emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
-            endpoint = start
-            for p,q in zip(path,path[1:]):
-                for target,length in subdivide(crown,p,q,nozzle_h,bead_h,endpoint):
-                    endpoint = target
-                    if length <= 1e-10:
-                        continue
-                    xyz = math.dist(target[:3],prev[:3])
-                    da = abs(target[3]-prev[3])
-                    dz = abs(target[2]-prev[2])
-                    volume = length*bead_area
-                    seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
-                                  dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
-                    # Candidate stock-Klipper timing only; pure rotary
-                    # extrusion/lookahead/PA are intentionally unqualified.
-                    distance = xyz if xyz >= 1e-9 else max(da,volume/area)
-                    if distance <= 1e-8:
-                        raise ValueError("material segment maps to no machine motion")
-                    emit(target,volume/area,60*distance/seconds,layer,"print",length)
-            previous_material_end = path[-1]
-            printed_path = True
+                body_paths.append(path)
+
+        # Print both circumferential cuff bands before the rest of this
+        # layer. Order the remaining strokes from the actual cuff endpoint.
+        for path in anchor_paths:
+            emit_path(path,True,layer,nozzle_h,bead_h)
+        if process.optimize_order and body_paths:
+            ordered = order_paths(body_paths,crown,nozzle_h,prev,limits,sweep,
+                                  process.travel_margin,a_travel_speed)
+        else:
+            ordered = body_paths
+        for path in ordered:
+            emit_path(path,False,layer,nozzle_h,bead_h)
     v = prev.copy(); v[2] = limits.safe_z
     if limits.retract:
         emit(prev,-limits.retract,60*limits.retract_speed,job.layers,"retract")

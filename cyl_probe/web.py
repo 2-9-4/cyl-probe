@@ -290,6 +290,9 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
         a_accel=a_accel,
         z_offset=value("z_offset",-10,10,0.),
         first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,15.),
+        cuff_anchor_distance=value(
+            "cuff_anchor_distance_mm",0,230,
+            min(job.width,job.anchor_ring_width) if job.anchor_ring_width else 0.),
     )
     return job,limits,process
 
