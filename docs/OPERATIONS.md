@@ -81,11 +81,12 @@ Current slicer behavior includes:
 ### Large preview jobs
 
 There is no compiled move-count cap. Input still has an 8 MiB file limit and
-500,000 input-point limit. Compilation and interactive preview create several
-large in-memory representations, so very large paths can exhaust Pi memory.
-This has happened: the kernel OOM killer stopped the web process at roughly
-680 MiB resident memory, and systemd restarted it. A browser fetch/network
-error during compilation can therefore mean the server was OOM-killed.
+500,000 input-point limit. Preview geometry is packed into compact binary
+arrays and decoded by the browser as typed arrays, which cuts the server's
+large per-move Python and JSON allocations. Compilation still retains the
+source job and emitted G-code in memory, so unusually large inputs can take
+substantial time and memory. A browser fetch/network error during compilation
+can mean the server was OOM-killed.
 
 Check service and kernel logs read-only:
 
@@ -95,9 +96,11 @@ ssh voron 'journalctl --user -u cyl-probe-web.service -n 100 --no-pager'
 ssh voron 'journalctl -k -n 100 --no-pager | grep -Ei "oom|out of memory|killed process"'
 ```
 
-If this recurs, confirm the service has recovered before retrying. Do not
-repeatedly submit the same large job; reduce the source sampling/move density
-or improve preview memory usage before compiling it again.
+If this recurs, confirm the service has recovered before retrying. Avoid
+repeated submissions while a compile is still running. The compiler also
+keeps long rotary jobs within a bounded equivalent A coordinate window and
+can reverse whole strokes when needed, so repeated paths do not accumulate
+unbounded absolute A coordinates.
 
 ## Deploy a web-only code change
 

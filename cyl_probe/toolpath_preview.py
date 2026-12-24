@@ -4,6 +4,7 @@ Reconstruct material positions from physical XYZA and the fitted model,
 rather than using the original artwork or compiler's planned surface paths.
 """
 import hashlib
+import base64
 import json
 import math
 import re
@@ -89,15 +90,16 @@ def parse_gcode(text, model):
 
 def preview_data(text,model):
     records = parse_gcode(text,model)
-    physical = np.asarray([r.axes for r in records])
+    physical = np.fromiter((value for r in records for value in r.axes),
+                           dtype=np.float64).reshape((-1,4))
     material = Crown(model).material(physical)
-    # Preview positions rounded for compact HTML; stats calculated from
-    # parsed G-code rather than rounded display coordinates.
     xyz = physical[:,:3]
     filament = sum(r.extrusion for r in records if r.kind=="print")
-    kinds = [r.kind for r in records]
-    printing = np.fromiter((kind=="print" for kind in kinds[1:]),dtype=bool)
-    travelling = np.fromiter((kind=="travel" for kind in kinds[1:]),dtype=bool)
+    codes = {"start":0,"travel":1,"print":2,"retract":3,"prime":4}
+    kinds = np.fromiter((codes[r.kind] for r in records),dtype=np.uint8,count=len(records))
+    layers = np.fromiter((r.layer for r in records),dtype=np.uint8,count=len(records))
+    printing = kinds[1:]==codes["print"]
+    travelling = kinds[1:]==codes["travel"]
     xyz_delta = np.diff(xyz,axis=0)
     xyz_distance = np.linalg.norm(xyz_delta,axis=1)
     a_delta = np.abs(np.diff(physical[:,3]))
@@ -120,10 +122,17 @@ def preview_data(text,model):
     )
     # Chord estimate only, avoids implying exact planner timing.
     print_distance = float(np.linalg.norm(np.diff(material,axis=0)[printing],axis=1).sum())
+
+    def packed(values):
+        rounded = np.round(values,4).astype("<f4",copy=False)
+        return base64.b64encode(rounded.tobytes()).decode("ascii")
+
     return dict(
-        material=np.round(material,4).tolist(), machine=np.round(physical,4).tolist(),
-        layers=[r.layer for r in records], kinds=kinds,
-        extrusion=[r.extrusion for r in records], feeds=[r.feed for r in records],
+        material=packed(material), machine=packed(physical),
+        layers=base64.b64encode(layers.tobytes()).decode("ascii"),
+        kinds=base64.b64encode(kinds.tobytes()).decode("ascii"),
+        extrusion=packed(np.fromiter((r.extrusion for r in records),dtype=np.float64)),
+        feeds=packed(np.fromiter((r.feed for r in records),dtype=np.float64)),
         radius=[float(model.radius(-15)),float(model.radius(215))],
         summary=dict(moves=len(records), layers=records[-1].layer, timing=timing,
                      filament_mm=round(filament,3), chord_length_mm=round(print_distance,3),
@@ -166,13 +175,16 @@ small{color:#475569}button,select{font:inherit;padding:6px} #stats{white-space:p
 <small>Colored lines: deposition by layer. Gray dashed: travel. Black marker: selected endpoint. Line thickness is illustrative, not a solid bead simulation.</small></div>
 <div class="panel" id="stats"></div></main>
 <script>
-const d=__DATA__;
+const packed=__DATA__;
+function unpack(text,Type){const raw=atob(text),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return new Type(bytes.buffer)}
+const d={...packed,material:unpack(packed.material,Float32Array),machine:unpack(packed.machine,Float32Array),layers:unpack(packed.layers,Uint8Array),kinds:unpack(packed.kinds,Uint8Array),extrusion:unpack(packed.extrusion,Float32Array),feeds:unpack(packed.feeds,Float32Array)};
 const el=id=>document.getElementById(id);
 const ctx=el('canvas').getContext('2d');
 const N=d.kinds.length;
 for(let i=1;i<=d.summary.layers;i++){const o=document.createElement('option');o.value=i;o.textContent=i;el('layer').append(o)}
 el('step').max=N-1;el('step').value=N-1;
 const colors=['#0e7490','#db2777','#65a30d','#c2410c','#7c3aed','#0369a1'];
+const kind={start:0,travel:1,print:2,retract:3,prime:4};
 let timer=null;
 let viewKey=null;
 const screenX=new Float64Array(N), screenY=new Float64Array(N);
@@ -180,16 +192,16 @@ function project(show){
  const key=[el('frame').value,el('orbit').value,el('elev').value,show].join(':');
  if(key===viewKey)return;
  viewKey=key;
- const points=d[el('frame').value];
+ const material=el('frame').value==='material',points=material?d.material:d.machine,stride=material?3:4;
  const a=Number(el('orbit').value)*Math.PI/180, b=Number(el('elev').value)*Math.PI/180;
  const w=ctx.canvas.width,h=ctx.canvas.height;
  const ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b);
  let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
  for(let i=0;i<N;i++){
-   const [x,y,z]=points[i];
+   const x=points[i*stride],y=points[i*stride+1],z=points[i*stride+2];
    const px=x*cb-(y*ca-z*sa)*sb, py=y*sa+z*ca;
    screenX[i]=px;screenY[i]=py;
-   if(d.kinds[i]!=='print'&&!show)continue;
+   if(d.kinds[i]!==kind.print&&!show)continue;
    xmin=Math.min(xmin,px);xmax=Math.max(xmax,px);ymin=Math.min(ymin,py);ymax=Math.max(ymax,py);
  }
  const scale=Math.min((w-100)/Math.max(1,xmax-xmin),(h-80)/Math.max(1,ymax-ymin));
@@ -210,7 +222,7 @@ function draw(){
  if(show){
    ctx.strokeStyle='#94a3b8';ctx.lineWidth=1;ctx.setLineDash([4,5]);ctx.beginPath();
    for(let i=1;i<=limit;i++){
-     if(d.kinds[i]==='travel'&&(!layer||d.layers[i]===layer))segment(i);
+     if(d.kinds[i]===kind.travel&&(!layer||d.layers[i]===layer))segment(i);
    }
    ctx.stroke();
  }
@@ -218,7 +230,7 @@ function draw(){
  let currentLayer=0;
  for(let i=1;i<=limit;i++){
    const l=d.layers[i];
-   if(d.kinds[i]!=='print'||(layer&&l!==layer))continue;
+   if(d.kinds[i]!==kind.print||(layer&&l!==layer))continue;
    if(l!==currentLayer){
      if(currentLayer)ctx.stroke();
      currentLayer=l;ctx.strokeStyle=colors[(l-1)%colors.length];ctx.beginPath();
@@ -227,11 +239,11 @@ function draw(){
  }
  if(currentLayer)ctx.stroke();
  ctx.fillStyle='#182432';
- if(show||d.kinds[limit]==='print'){
+ if(show||d.kinds[limit]===kind.print){
    ctx.beginPath();ctx.arc(screenX[limit],screenY[limit],4,0,2*Math.PI);ctx.fill();
  }
- const m=d.machine[limit];
- el('position').textContent='Move '+(limit+1)+' / '+N+' · '+d.kinds[limit]+' · L'+d.layers[limit]+' · X '+m[0]+' Y '+m[1]+' Z '+m[2]+' A '+m[3]+' E '+d.extrusion[limit]+' F '+d.feeds[limit];
+ const m=4*limit;
+ el('position').textContent='Move '+(limit+1)+' / '+N+' · '+['start','travel','print','retract','prime'][d.kinds[limit]]+' · L'+d.layers[limit]+' · X '+d.machine[m]+' Y '+d.machine[m+1]+' Z '+d.machine[m+2]+' A '+d.machine[m+3]+' E '+d.extrusion[limit]+' F '+d.feeds[limit];
 }
 let pending=false;
 function scheduleDraw(){

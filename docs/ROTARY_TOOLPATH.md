@@ -132,9 +132,14 @@ buildup before physical motion. Travel still raises Z before rotation or
 XY translation and keeps A and XY repositioning separate.
 
 The web service accepts cylinder paths up to 8 MiB and no longer imposes a
-compiled move-count cap. It compresses the HTML when the browser accepts gzip
-and preserves all move records for inspection and download. Very large jobs
-can still take substantial time and memory to compile and preview on the Pi.
+compiled move-count cap. The 500,000-point input guard is separate from the
+compiled move count: each source segment may expand into several machine
+moves to meet surface-distance and transform tolerances. The preview packs
+position, layer, move-kind, extrusion, and feed arrays as compact binary data
+before embedding them in HTML, and the browser expands them into typed arrays.
+This avoids the much larger nested JSON arrays used by earlier versions while
+preserving every emitted move for inspection and download. Large jobs can
+still take substantial CPU time on the Pi.
 
 The service watches for a completed buffered scan or a saved CSV selected
 with `CYL_SCAN_LOAD FILE=/path/to/scan.csv`. An accepted fit
@@ -167,7 +172,14 @@ from the nominal large face, not the transition. Azimuth zero follows
 Model.point; positive phase requires positive A to bring it to the
 crown on a concentric mandrel. Never wrap individual motion coordinates.
 A full ring from 0 to 360 retains the complete revolution. The compiler
-only shifts each entire path by whole turns to reduce repositioning.
+shifts each entire path by whole turns. Absolute A coordinates stay within a
+small working window around the requested start angle, bounded by the actual
+declared A limits. If source direction would push a path out of that window,
+the compiler may reverse the complete path, preserving its geometry and bead
+volume while changing the rotation direction. This prevents long jobs from
+accumulating unwrapped A coordinates toward Klipper's manual-stepper limits.
+Klipper's G92 handler does not reset an extra GCODE_AXIS such as A, so no
+G92-based reset is emitted.
 
 The slicer compares the design radii at both ends and at the collar transition
 where applicable. The web slicer preserves the file's axial position when it

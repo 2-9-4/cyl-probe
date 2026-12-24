@@ -374,6 +374,48 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
 
     classified = [(path,classify_path(path)) for path in job.paths]
 
+    a_min,a_max = limits.axes[3]
+
+    def bounded_orientation(path, reference):
+        """Keep equivalent unwrapped paths inside the declared A window.
+
+        A path can be shifted by whole revolutions without changing its
+        physical points. Reversing its point order also preserves the
+        deposited centerline, and lets repeated circumferential strokes
+        alternate direction instead of walking the absolute A coordinate
+        hundreds of thousands of degrees from its start.
+        """
+        angles = [float(crown.point(*point,nozzle_h)[3]) for point in path]
+        low,high = min(angles),max(angles)
+        first,last = angles[0],angles[-1]
+        # Absolute A is only a coordinate label for a periodic axis. Keep
+        # ordinary paths within two turns of the requested start coordinate;
+        # expand this safe window when one individual path needs more room.
+        half_window = max(720.,(high-low)/2+360.)
+        path_min = max(a_min,limits.initial_a-half_window)
+        path_max = min(a_max,limits.initial_a+half_window)
+        k_low = math.ceil((path_min-low)/360.-1e-10)
+        k_high = math.floor((path_max-high)/360.+1e-10)
+        if k_low>k_high:
+            raise ValueError(
+                f"A endpoint path span {high-low:.3f}° cannot fit declared limits "
+                f"[{path_min:.3f}, {path_max:.3f}] without an axis rebase")
+
+        candidates = []
+        for reverse,start_a,end_a in ((False,first,last),(True,last,first)):
+            nearest = int(round((reference-start_a)/360.))
+            turns = min(k_high,max(k_low,nearest))
+            start = start_a+360*turns
+            end = end_a+360*turns
+            # Prefer the orientation with the shortest safe reposition. Keep
+            # the source direction on a tie, so normal jobs retain their
+            # winding until the declared range actually requires a reversal.
+            score = abs(start-reference)
+            candidates.append((score,reverse,turns))
+        _,reverse,turns = min(candidates,key=lambda candidate:(candidate[0],candidate[1]))
+        selected = tuple(reversed(path)) if reverse else path
+        return selected,model.axial_direction*360.*turns
+
     def make_anchor_band(start, end):
         if job.anchor_ring_width <= 0:
             return ()
@@ -418,11 +460,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         paths = (order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,process.travel_margin)
                  if process.optimize_order else layer_paths)
         for path in paths:
-            # Shift the whole path, never individual points: preserve
-            # winding, choose nearest equivalent start for travel only.
             initial = crown.point(*path[0],nozzle_h)
             reference = prev[3] if prev is not None else limits.initial_a
-            shift = model.axial_direction * 360*round((reference-initial[3])/360)
+            path,shift = bounded_orientation(path,reference)
             path = [(s,a+shift) for s,a in path]
             start = crown.point(*path[0],nozzle_h)
             same_point = ((process.optimize_order or process.travel_margin is not None)

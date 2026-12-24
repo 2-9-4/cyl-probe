@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 from pathlib import Path
@@ -130,12 +131,36 @@ def test_multi_layer_ring_volume_and_winding():
     assert "Reconstructed from emitted physical XYZA/E" in render_html(text,model)
 
 
+def test_large_preview_uses_compact_float_arrays():
+    text,model = compiled()
+    data = preview_data(text,model)
+    count = data["summary"]["moves"]
+    assert len(base64.b64decode(data["material"])) == count*3*4
+    assert len(base64.b64decode(data["machine"])) == count*4*4
+    assert len(base64.b64decode(data["layers"])) == count
+    html = render_html(text,model)
+    assert "Float32Array" in html
+    assert "Uint8Array" in html
+
+
 def test_seam_never_reverses_full_turn():
     text,m = compiled(document([[[30,359],[30,361]],[[45,1],[45,-1]]],1))
     records = parse_gcode(text,m)
     for a,b in zip(records,records[1:]):
         if b.kind=="print":
             assert abs(b.axes[3]-a.axes[3]) <= 3
+
+
+def test_repeated_strokes_rebase_equivalent_a_coordinates_inside_small_window():
+    model = concentric()
+    paths = [[[30,0],[30,360]] for _ in range(24)]
+    job = job_from_dict(document(paths,1))
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job,model,limits)
+    angles = [r.axes[3] for r in parse_gcode(text,model)]
+    assert min(angles) >= limits.initial_a-720
+    assert max(angles) <= limits.initial_a+720
+    assert max(angles)-min(angles) <= 1440
 
 
 def test_reverse_x_profile_compiles_and_previews_physical_coordinates():
