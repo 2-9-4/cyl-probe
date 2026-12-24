@@ -41,6 +41,11 @@ See [first test](docs/FIRST_TEST.md) for the bounded scanner and [commissioning]
 
 The intent, coordinate definitions, non-goals, safety gates and continuation instructions live in the repository, not in a chat transcript.
 
+For web access, scan-fit refresh, code deployment and the Klipper restart
+boundary, see the [operations guide](docs/OPERATIONS.md). The Pi preview
+service listens on port 8086; use the printer's private IP or `voron.local`
+from the trusted LAN.
+
 ## Verified baseline
 
 GitHub Actions [run 49222168219](https://github.com/2-9-4/cyl-probe/actions/runs/49222168219) passed on Python 3.10 and 3.12 (commit df2ab5806b475d5d8497df89e0321799137c42ff): pytest plus simulate/fit/plan CLI smoke tests. This is synthetic/offline validation only. See [commissioning](docs/COMMISSIONING.md) for physical results.

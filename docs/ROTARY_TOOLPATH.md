@@ -151,8 +151,10 @@ SciPy, the Klipper source checkout for optional lookahead, and a private diagnos
 `systemctl --user enable --now cyl-probe-web.service` after linking the
 unit in `~/.config/systemd/user/` and reloading the user manager. Enable
 user lingering to start the service at boot. The unit and service need
-no printer config changes. Keep the service on loopback and use SSH for
-remote browser access.
+no printer config changes. The deployed Pi unit binds to `0.0.0.0:8086`
+for trusted-LAN access. It has no login and must not be forwarded from the
+router. A web code/unit update only requires restarting
+`cyl-probe-web.service`; Klipper does not need a restart.
 
 ## Wire contract
 
