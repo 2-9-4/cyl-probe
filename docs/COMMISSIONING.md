@@ -148,8 +148,19 @@ Offline checks passed 78 tests with the socket-binding preview-server test
 excluded by this workspace's sandbox. The synthetic example grid compiled to
 271 deposition moves (406 total records); this is a geometry/compiler check,
 not a timing result for either supplied large job. The local environment
-could not fetch the exact Klipper checkout, and no live planner audit or
-printer interaction was performed. The current print is unaffected; these
-changes are only in this development checkout. Actual planned rates for the
-large jobs, pressure advance, extrusion response, motion smoothness, first
-layer and physical clearance remain unverified.
+could not fetch the exact Klipper checkout, so no live planner audit was run.
+
+Commit `2e48f2e` was deployed to the Pi on 2026-12-24 and only
+`cyl-probe-web.service` was restarted. Before deployment, the scanner file
+and installed symlink hashes matched, and Klipper PID `11595` was running
+that source; there was no earlier deployed-but-unloaded scanner change. The
+new scanner source is now on disk at the symlink target, but Klipper PID
+`11595` was deliberately left running during an active print. Its in-memory
+status still reports `print_accel_override` as unavailable. The restarted
+slicer reports that capability as false, hides the per-job A acceleration
+field, and keeps generated jobs on the registered Klipper limit. The print
+remained in `printing` state after the slicer restart. The new scanner code
+will not be loaded until a later operator-controlled Klipper restart after
+printing. Actual planned rates for the large jobs, pressure advance,
+extrusion response, motion smoothness, first layer and physical clearance
+remain unverified.
