@@ -84,6 +84,10 @@ Current slicer behavior includes:
   each layer. Axial strokes are clipped at the cuff bands. The **Cuff
   anchoring distance** setting caps how far strokes can enter the bands from
   their inner edges, and defaults to one bead width when cuffs are present.
+  Other paths, including theta loops, stop half a bead width before the inner
+  cuff edges; loops fully inside a cuff are removed. The preview samples
+  rotary moves so uninterrupted rings render as contours instead of endpoint
+  chords.
   The companion LineStudio PR was still open at this handoff, so its exporter
   must emit those fields before its controls appear in new `.cylpath.json`
   files. The web checkbox remains available for the theta/axial pattern.

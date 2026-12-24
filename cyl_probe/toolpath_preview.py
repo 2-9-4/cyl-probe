@@ -105,6 +105,26 @@ def preview_data(text,model):
     codes = {"start":0,"travel":1,"print":2,"retract":3,"prime":4}
     kinds = np.fromiter((codes[r.kind] for r in records),dtype=np.uint8,count=len(records))
     layers = np.fromiter((r.layer for r in records),dtype=np.uint8,count=len(records))
+
+    # The emitted G-code stores endpoints, but a long pure-A move traces a
+    # complete contour on the material. Sample linear XYZA motion for the
+    # viewer so full rings render as rings instead of endpoint chords.
+    delta = np.diff(physical,axis=0)
+    xyz_distance = np.linalg.norm(delta[:,:3],axis=1)
+    angle_distance = np.abs(delta[:,3])
+    steps = np.maximum(1,np.maximum(np.ceil(xyz_distance),np.ceil(angle_distance/5.))).astype(np.uint32)
+    draw_count = int(steps.sum(dtype=np.uint64))+1
+    draw_axes = np.empty((draw_count,4),dtype=np.float64)
+    draw_ends = np.empty(len(records),dtype="<u4")
+    draw_axes[0],draw_ends[0] = physical[0],0
+    cursor = 1
+    for index,step_count in enumerate(steps,start=1):
+        count = int(step_count)
+        fractions = np.arange(1,count+1,dtype=np.float64)[:,None]/count
+        draw_axes[cursor:cursor+count] = physical[index-1] + fractions*delta[index-1]
+        cursor += count
+        draw_ends[index] = cursor-1
+    draw_material = Crown(model).material(draw_axes)
     printing = kinds[1:]==codes["print"]
     travelling = kinds[1:]==codes["travel"]
     xyz_delta = np.diff(xyz,axis=0)
@@ -138,6 +158,8 @@ def preview_data(text,model):
         material=packed(material), machine=packed(physical),
         layers=base64.b64encode(layers.tobytes()).decode("ascii"),
         kinds=base64.b64encode(kinds.tobytes()).decode("ascii"),
+        draw_material=packed(draw_material),
+        draw_ends=base64.b64encode(draw_ends.tobytes()).decode("ascii"),
         extrusion=packed(np.fromiter((r.extrusion for r in records),dtype=np.float64)),
         feeds=packed(np.fromiter((r.feed for r in records),dtype=np.float64)),
         radius=[float(model.radius(-15)),float(model.radius(215))],
@@ -184,52 +206,70 @@ small{color:#475569}button,select{font:inherit;padding:6px} #stats{white-space:p
 <script>
 const packed=__DATA__;
 function unpack(text,Type){const raw=atob(text),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return new Type(bytes.buffer)}
-const d={...packed,material:unpack(packed.material,Float32Array),machine:unpack(packed.machine,Float32Array),layers:unpack(packed.layers,Uint8Array),kinds:unpack(packed.kinds,Uint8Array),extrusion:unpack(packed.extrusion,Float32Array),feeds:unpack(packed.feeds,Float32Array)};
+const d={...packed,material:unpack(packed.material,Float32Array),machine:unpack(packed.machine,Float32Array),layers:unpack(packed.layers,Uint8Array),kinds:unpack(packed.kinds,Uint8Array),drawMaterial:unpack(packed.draw_material,Float32Array),drawEnds:unpack(packed.draw_ends,Uint32Array),extrusion:unpack(packed.extrusion,Float32Array),feeds:unpack(packed.feeds,Float32Array)};
 const el=id=>document.getElementById(id);
 const ctx=el('canvas').getContext('2d');
 const N=d.kinds.length;
+const DN=d.drawMaterial.length/3;
 for(let i=1;i<=d.summary.layers;i++){const o=document.createElement('option');o.value=i;o.textContent=i;el('layer').append(o)}
 el('step').max=N-1;el('step').value=N-1;
 const colors=['#0e7490','#db2777','#65a30d','#c2410c','#7c3aed','#0369a1'];
 const kind={start:0,travel:1,print:2,retract:3,prime:4};
 let timer=null;
 let viewKey=null;
-const screenX=new Float64Array(N), screenY=new Float64Array(N);
+const screenX=new Float64Array(Math.max(DN,N)), screenY=new Float64Array(Math.max(DN,N));
 function project(show){
  const key=[el('frame').value,el('orbit').value,el('elev').value,show].join(':');
  if(key===viewKey)return;
  viewKey=key;
- const material=el('frame').value==='material',points=material?d.material:d.machine,stride=material?3:4;
+ const material=el('frame').value==='material',points=material?d.drawMaterial:d.machine,stride=material?3:4;
  const a=Number(el('orbit').value)*Math.PI/180, b=Number(el('elev').value)*Math.PI/180;
  const w=ctx.canvas.width,h=ctx.canvas.height;
  const ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b);
  let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
- for(let i=0;i<N;i++){
+ const count=material?DN:N;
+ const include=i=>d.kinds[i]===kind.print||show;
+ const visit=(i,keep)=>{
    const x=points[i*stride],y=points[i*stride+1],z=points[i*stride+2];
    const px=x*cb-(y*ca-z*sa)*sb, py=y*sa+z*ca;
    screenX[i]=px;screenY[i]=py;
-   if(d.kinds[i]!==kind.print&&!show)continue;
-   xmin=Math.min(xmin,px);xmax=Math.max(xmax,px);ymin=Math.min(ymin,py);ymax=Math.max(ymax,py);
+   if(keep){xmin=Math.min(xmin,px);xmax=Math.max(xmax,px);ymin=Math.min(ymin,py);ymax=Math.max(ymax,py)}
+ };
+ if(material){
+   visit(0,false);
+   let begin=0;
+   for(let move=1;move<N;move++){
+     const end=d.drawEnds[move],keep=include(move);
+     for(let i=begin+1;i<=end;i++)visit(i,keep);
+     begin=end;
+   }
+ }else{
+   for(let i=0;i<count;i++)visit(i,include(i));
  }
  const scale=Math.min((w-100)/Math.max(1,xmax-xmin),(h-80)/Math.max(1,ymax-ymin));
  const centerX=(xmin+xmax)/2,centerY=(ymin+ymax)/2;
- for(let i=0;i<N;i++){
+ for(let i=0;i<count;i++){
    screenX[i]=w/2+(screenX[i]-centerX)*scale;
    screenY[i]=h/2-(screenY[i]-centerY)*scale;
  }
 }
 function draw(){
  const limit=Number(el('step').value),layer=Number(el('layer').value),show=el('travel').checked;
+ const materialFrame=el('frame').value==='material';
  project(show);
  const w=ctx.canvas.width,h=ctx.canvas.height;
  ctx.clearRect(0,0,w,h);
  const segment=i=>{
    ctx.moveTo(screenX[i-1],screenY[i-1]);ctx.lineTo(screenX[i],screenY[i]);
  };
+ const drawMove=i=>{
+   if(materialFrame){for(let j=d.drawEnds[i-1]+1;j<=d.drawEnds[i];j++)segment(j)}
+   else segment(i);
+ };
  if(show){
    ctx.strokeStyle='#94a3b8';ctx.lineWidth=1;ctx.setLineDash([4,5]);ctx.beginPath();
    for(let i=1;i<=limit;i++){
-     if(d.kinds[i]===kind.travel&&(!layer||d.layers[i]===layer))segment(i);
+     if(d.kinds[i]===kind.travel&&(!layer||d.layers[i]===layer))drawMove(i);
    }
    ctx.stroke();
  }
@@ -242,12 +282,13 @@ function draw(){
      if(currentLayer)ctx.stroke();
      currentLayer=l;ctx.strokeStyle=colors[(l-1)%colors.length];ctx.beginPath();
    }
-   segment(i);
+   drawMove(i);
  }
  if(currentLayer)ctx.stroke();
  ctx.fillStyle='#182432';
  if(show||d.kinds[limit]===kind.print){
-   ctx.beginPath();ctx.arc(screenX[limit],screenY[limit],4,0,2*Math.PI);ctx.fill();
+   const endpoint=materialFrame?d.drawEnds[limit]:limit;
+   ctx.beginPath();ctx.arc(screenX[endpoint],screenY[endpoint],4,0,2*Math.PI);ctx.fill();
  }
  const m=4*limit;
  el('position').textContent='Move '+(limit+1)+' / '+N+' · '+['start','travel','print','retract','prime'][d.kinds[limit]]+' · L'+d.layers[limit]+' · X '+d.machine[m]+' Y '+d.machine[m+1]+' Z '+d.machine[m+2]+' A '+d.machine[m+3]+' E '+d.extrusion[limit]+' F '+d.feeds[limit];

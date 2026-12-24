@@ -25,9 +25,11 @@ python -m cyl_probe compile examples/grid.cylpath.json \
 Open grid-preview.html in any modern browser, no server/dependencies.
 The preview parses the emitted G-code, verifies that the profile matches,
 then inverse-transforms its actual XYZ/A endpoints into the material
-frame. Rotate the view, isolate a radial layer, show/hide travels,
-scrub/play through moves, or switch to stationary machine XYZ.
-The displayed lines are centerlines, not physical bead simulation.
+frame. It samples long emitted moves in the preview so a continuous rotary
+loop appears as a contour instead of a chord between endpoints. Rotate the
+view, isolate a radial layer, show/hide travels, scrub/play through moves, or
+switch to stationary machine XYZ. The displayed lines are centerlines, not
+physical bead simulation.
 It also reports recorded extrusion, angle range and endpoint bounds.
 
 Regenerate the preview independently after compilation:
@@ -156,8 +158,10 @@ two bands must not overlap each other. Axial strokes are clipped at these
 bands. **Cuff anchoring distance** sets the maximum distance an axial stroke
 can enter each band, measured inward from the band's inner edge. The web
 setting defaults to one bead width when cuffs are present and must not exceed
-the ring-band width. Complete first-layer theta paths, including anchor rings,
-extend 15° past one full turn by default (375° total); set the overtravel field
+the ring-band width. Other source paths, including theta loops, stop half a
+bead width before the inner cuff edges; theta loops fully inside a cuff are
+removed. First-layer theta paths, including anchor rings, extend 15° past one full turn
+by default (375° total); set the overtravel field
 to zero for 360°. Later-layer rings remain 360°. The compiler applies the
 configured retract before repositioning between first-layer theta lines,
 including when nearby-path optimization is enabled.

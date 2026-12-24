@@ -151,7 +151,9 @@ def test_first_layer_theta_overtravel_is_layer_scoped_and_retracts_between_lines
 
 
 def test_cuffs_print_before_axial_strokes_and_axial_strokes_stop_at_anchor_depth():
-    doc = document([[[15,0],[215,0]],[[15,90],[215,90]]],2)
+    doc = document([[[15,0],[215,0]],[[15,90],[215,90]],
+                    [[16,0],[16,360]],[[214,0],[214,360]],
+                    [[16,180],[18,360]]],2)
     doc["print"]["anchor_ring_width_mm"] = 2
     job = job_from_dict(doc)
     model = concentric()
@@ -172,14 +174,16 @@ def test_cuffs_print_before_axial_strokes_and_axial_strokes_stop_at_anchor_depth
         layer_groups = [group for group in groups
                         if records[group[0][0]+1].layer == layer]
         # A 2 mm cuff band produces six circumference passes at each end.
-        assert len(layer_groups) == 14
+        assert len(layer_groups) == 15
         assert all(max(value for _,value in group)-min(value for _,value in group) < .01
                    for group in layer_groups[:12])
         body = layer_groups[12:]
         assert all(max(value for _,value in group)-min(value for _,value in group) > 100
-                   for group in body)
-        assert min(value for group in body for _,value in group) == pytest.approx(16)
-        assert max(value for group in body for _,value in group) == pytest.approx(214)
+                   for group in body[:2])
+        assert min(value for group in body[:2] for _,value in group) == pytest.approx(16)
+        assert max(value for group in body[:2] for _,value in group) == pytest.approx(214)
+        assert min(value for _,value in body[2]) == pytest.approx(17.22)
+        assert max(value for _,value in body[2]) == pytest.approx(18)
 
 
 def test_cuff_anchor_depth_defaults_to_one_bead_and_stays_inside_band():
@@ -320,6 +324,26 @@ def test_straight_crown_ring_is_not_split_into_short_stop_start_moves():
     assert len(printed) == 1
     assert printed[0].surface_distance == pytest.approx(
         2*math.pi*(model.radius(30-COLLAR)+.1)*375/360,rel=1e-8)
+
+
+def test_preview_samples_full_rotary_move_instead_of_drawing_its_endpoint_chord():
+    doc = document([[[30,0],[30,360]]],1)
+    doc["print"]["anchor_ring_width_mm"] = 2
+    job = job_from_dict(doc)
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job,model,limits)
+    records = parse_gcode(text,model)
+    first_print = next(i for i,record in enumerate(records) if record.kind=="print")
+    data = preview_data(text,model)
+    draw_ends = np.frombuffer(base64.b64decode(data["draw_ends"]),dtype="<u4")
+    draw_material = np.frombuffer(
+        base64.b64decode(data["draw_material"]),dtype="<f4").reshape((-1,3))
+    contour = draw_material[draw_ends[first_print-1]:draw_ends[first_print]+1]
+    assert len(contour) >= 70
+    assert np.ptp(contour[:,1]) > 100
+    assert np.ptp(contour[:,2]) > 100
+    assert np.ptp(np.hypot(contour[:,1],contour[:,2])) < .01
 
 
 def test_large_preview_uses_compact_float_arrays():

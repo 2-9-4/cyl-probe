@@ -536,17 +536,18 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                 result.pop(-2)
         return tuple(result)
 
-    def clip_path_to_cuff_edges(path):
-        """Keep axial centerlines inside the body, with the requested cuff overlap.
+    def clip_path_to_cuff_edges(path, overlap):
+        """Clip a centerline at the inner cuff edges and optional overlap.
 
         The cuff bands occupy [start, start+width] and [end-width, end].
-        Axial paths reach into each band by cuff_anchor_distance from its
-        inner edge. Segment interpolation preserves diagonal entry points.
+        Axial paths may reach into each band by their configured overlap.
+        Other body paths stop half a bead width before the inner cuff edge.
+        Segment interpolation preserves angled entry points.
         """
         if not job.anchor_ring_width:
             return (path,)
-        low = job.start + job.anchor_ring_width - cuff_anchor_distance
-        high = job.end - job.anchor_ring_width + cuff_anchor_distance
+        low = job.start + job.anchor_ring_width - overlap
+        high = job.end - job.anchor_ring_width + overlap
         pieces = []
         current = []
 
@@ -681,12 +682,11 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                                anchor_overtravel if layer == 1 else 0.0)
         )
         body_paths = []
+        cuff_guard = min(job.width*.5,job.anchor_ring_width*.5)
         for path in layer_paths:
             kind = classify_path(path)
-            if kind == "axial":
-                body_paths.extend(clip_path_to_cuff_edges(path))
-            else:
-                body_paths.append(path)
+            overlap = cuff_anchor_distance if kind == "axial" else -cuff_guard
+            body_paths.extend(clip_path_to_cuff_edges(path,overlap))
 
         # Print both circumferential cuff bands before the rest of this
         # layer. Order the remaining strokes from the actual cuff endpoint.

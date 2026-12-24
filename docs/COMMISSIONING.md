@@ -189,3 +189,19 @@ responded with the accepted 180-point scan. No Klipper restart, printer
 configuration edit, or G-code/motion command was sent as part of this
 deployment. The centerline overlap setting and cuff ordering have not
 been qualified for adhesion, clearance, or physical print quality.
+
+## Cuff preview and theta-path correction (2026-12-24)
+
+Review of the first cuff update found that its preview connected only the
+emitted endpoints of long rotary moves, so a full ring appeared as a chord.
+That update also clipped axial paths only and left source theta loops inside
+the cuff bands. The preview now samples interpolated machine XYZA motion at
+1 mm / 5° intervals before reconstructing the material path. All source paths
+are clipped at cuff boundaries: axial paths retain the configured overlap,
+while other paths stop half a bead width before the cuff edge and theta loops
+fully within a cuff are removed.
+
+Regressions now check that source theta loops inside each cuff disappear, a
+theta path entering a cuff stops outside the bead-width boundary, and a full
+rotary cuff move renders as a sampled contour. The preview sampling changes
+only visualization; emitted full-ring G-code stays continuous.

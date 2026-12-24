@@ -68,7 +68,7 @@ PAGE = """<!doctype html>
             <label>Cuff anchoring distance (mm)<input name="cuff_anchor_distance_mm" type="number" min="0" max="230" step="any" placeholder="One bead width"></label>
             <p>Leave the A junction speed blank for 10°/s. A larger value allows faster transitions into and out of pure A moves. This setting is checked with Klipper's offline estimate.</p>
             <p>Rotary acceleration defaults to the registered Klipper A limit. A lower value is applied only for this rotary print and restored at the end; values above the registered limit are rejected.</p>
-            <p>Anchor overtravel extends each complete first-layer theta loop, including optional anchor-ring bands. Cuff anchoring distance caps how far axial strokes can overlap each band from its inner edge; blank uses one bead width when cuffs exist. The configured retract is applied before moving between those lines. Z offset adds the requested amount to every generated machine Z, including travel clearance.</p>
+            <p>Anchor overtravel extends each complete first-layer theta loop, including optional anchor-ring bands. Cuff anchoring distance caps how far axial strokes can overlap each band from its inner edge; blank uses one bead width when cuffs exist. Other paths, including theta loops, stop half a bead width before the inner cuff edge, and loops fully inside a cuff are removed. The configured retract is applied before moving between those lines. Z offset adds the requested amount to every generated machine Z, including travel clearance.</p>
           </details>
         </fieldset>
         <fieldset>
