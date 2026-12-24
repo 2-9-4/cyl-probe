@@ -204,4 +204,12 @@ fully within a cuff are removed.
 Regressions now check that source theta loops inside each cuff disappear, a
 theta path entering a cuff stops outside the bead-width boundary, and a full
 rotary cuff move renders as a sampled contour. The preview sampling changes
-only visualization; emitted full-ring G-code stays continuous.
+only visualization; emitted full-ring G-code stays continuous. The offline
+suite passed 88 tests; the socket-binding preview-server test was excluded by
+the workspace sandbox. The embedded preview JavaScript passed `node --check`.
+
+Commit `bef8135` was deployed to the Pi on 2026-12-24 by fast-forwarding
+`~/cyl-probe` and restarting only `cyl-probe-web.service`. The Pi checkout
+reports the deployed commit, the service is active on port 8086, and the page
+serves the cuff-distance control. No Klipper restart or printer G-code/motion
+command was sent for this correction.
