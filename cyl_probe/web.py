@@ -4,6 +4,7 @@ from collections import OrderedDict
 from dataclasses import replace
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -141,14 +143,14 @@ class Profiles:
 
 
 class PreviewServer(ThreadingHTTPServer):
-    def __init__(self, port, profiles, limits, klipper_tree=None):
+    def __init__(self, port, profiles, limits, klipper_tree=None, host="127.0.0.1"):
         self.profiles = profiles
         self.limits = limits
         self.klipper_tree = klipper_tree
         self.compile_slot = threading.Lock()
         self.jobs_lock = threading.Lock()
         self.jobs = OrderedDict()
-        super().__init__(("127.0.0.1",port),Handler)
+        super().__init__((host,port),Handler)
 
     def compile(self, name, body, options=None):
         if not self.compile_slot.acquire(blocking=False):
@@ -308,8 +310,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send(status,json.dumps(data).encode(),"application/json")
 
     def local_request(self):
-        return self.headers.get("Host") in (f"127.0.0.1:{self.server.server_port}",
-                                            f"localhost:{self.server.server_port}")
+        try:
+            host = urlsplit("//"+self.headers.get("Host","")).hostname
+            port = urlsplit("//"+self.headers.get("Host","")).port
+            if port != self.server.server_port:
+                return False
+            if host == "localhost":
+                return True
+            address = ipaddress.ip_address(host)
+            return address.is_loopback or address.is_private
+        except (ValueError,TypeError):
+            return False
 
     def get_job(self, job_id):
         with self.server.jobs_lock:
@@ -414,12 +425,14 @@ def main():
     parser.add_argument("--profile",type=Path,required=True,help="Active profile JSON, updated on completed scans")
     parser.add_argument("--limits",type=Path,required=True)
     parser.add_argument("--port",type=int,default=8086)
+    parser.add_argument("--host",default="127.0.0.1",
+                        help="Bind address; use 0.0.0.0 for LAN access")
     parser.add_argument("--klipper-tree",type=Path,help="Enable on-demand offline Klipper lookahead")
     args = parser.parse_args()
     profiles = Profiles(args.profile,Moonraker())
     limits = limits_from_dict(read_object(args.limits))
     stop = threading.Event()
-    with PreviewServer(args.port,profiles,limits,args.klipper_tree) as server:
+    with PreviewServer(args.port,profiles,limits,args.klipper_tree,args.host) as server:
         threading.Thread(target=poll_profiles,args=(profiles,stop),daemon=True).start()
         try:
             server.serve_forever()

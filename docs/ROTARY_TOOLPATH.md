@@ -61,12 +61,11 @@ angles in the limits JSON. The console `CYL_FIT` report is for inspection.
 
 ## Pi-hosted preview
 
-The preview service runs on Pi loopback port 8086. Open an SSH tunnel
-from your workstation, then visit `http://127.0.0.1:8086` in your browser.
-
-```sh
-ssh -N -L 127.0.0.1:8086:127.0.0.1:8086 voron
-```
+The preview service runs on port 8086 and accepts private-LAN IP addresses.
+Open `http://<printer-LAN-IP>:8086` from a device on the same trusted network.
+The deployment binds to all interfaces and has no login; use a trusted LAN
+and do not forward this port from the router. For local development, the
+server defaults to loopback unless started with `--host 0.0.0.0`.
 
 Choose a LineStudio `.cylpath.json` and select **Build preview**. Inspect
 the path and select **Download G-code** or **Upload dry-run G-code to
