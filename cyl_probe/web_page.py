@@ -54,6 +54,7 @@ PAGE = """<!doctype html>
             <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
             <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
             <label>Deposition rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>Rotary acceleration (°/s²)<input name="a_accel" type="number" min="0.1" max="100000" step="any" placeholder="Registered Klipper limit"></label>
             <label>Non-extruding A travel speed (°/s)<input name="a_travel_speed" type="number" min="0.1" max="600" step="any" placeholder="Deposition rotary speed"></label>
             <label>Z offset from cylinder (mm)<input name="z_offset" type="number" min="-10" max="10" step="any" value="0"></label>
             <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
@@ -65,6 +66,7 @@ PAGE = """<!doctype html>
             <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 10"></label>
             <label>First-layer anchor overtravel (°)<input name="anchor_overtravel_deg" type="number" min="0" max="90" step="any" value="15"></label>
             <p>Leave the A junction speed blank for 10°/s. A larger value allows faster transitions into and out of pure A moves. This setting is checked with Klipper's offline estimate.</p>
+            <p>Rotary acceleration defaults to the registered Klipper A limit. A lower value is applied only for this rotary print and restored at the end; values above the registered limit are rejected.</p>
             <p>Anchor overtravel extends each complete first-layer theta loop, including optional anchor-ring bands. The configured retract is applied before moving between those lines. Z offset adds the requested amount to every generated machine Z, including travel clearance.</p>
           </details>
         </fieldset>
@@ -147,6 +149,7 @@ function showMetrics(data) {
     ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
     ["Surface path", `${(data.summary.chord_length_mm / 1000).toFixed(1)} m`],
     ["Z lifts / largest", `${t.z_lifts} / ${t.largest_lift_mm.toFixed(2)} mm`],
+    ["Rotary acceleration", `${data.a_accel_deg_s2.toFixed(0)} °/s²`],
     ["Peak flow", `${data.peak_flow_mm3_s.toFixed(2)} mm³/s`]
   ];
   el("metrics").replaceChildren();
@@ -234,9 +237,18 @@ el("estimate").addEventListener("click", async () => {
     } else {
       const allowance = data.above_cross_section_allowed_by_small_extrusion;
       const p = data.lookahead_phases_seconds;
+      const rates = data.deposition_rate_evaluation;
+      const surface = rates && rates.planned_surface_mm_s;
+      const flow = rates && rates.planned_flow_mm3_s;
+      const instant = rates && rates.time_weighted_instantaneous &&
+        rates.time_weighted_instantaneous.fraction_of_emitted_target;
+      const rateText = surface && flow && instant ?
+        ` · per-move surface p05–p95 ${surface.p05.toFixed(1)}–${surface.p95.toFixed(1)} mm/s · flow ${flow.p05.toFixed(2)}–${flow.p95.toFixed(2)} mm³/s` +
+        ` · time-weighted surface/flow p05–p95 ${Math.round(instant.p05*100)}–${Math.round(instant.p95*100)}% of target (CV ${Math.round(instant.coefficient_of_variation*100)}%)` +
+        ` · ${rates.moves_below_90_percent_target.toLocaleString()} moves below 90% average target` : "";
       el("audit").textContent = "Klipper motion estimate · " + duration(data.lookahead_seconds) +
         ` · deposition ${duration(p.print || 0)} · Z travel ${duration(p.z_travel || 0)} · XY travel ${duration(p.xy_travel || 0)} · rotary travel ${duration(p.a_travel || 0)}` +
-        " · heating and setup excluded" + (allowance ? ` · ${allowance.toLocaleString()} moves use the small-extrusion allowance` : "");
+        rateText + " · heating and setup excluded" + (allowance ? ` · ${allowance.toLocaleString()} moves use the small-extrusion allowance` : "");
     }
   } catch (err) {
     if (job === selectedJob) el("audit").textContent = err.message;

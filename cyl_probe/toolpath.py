@@ -138,6 +138,7 @@ class Process:
     no_hop_under_mm: float = 8.0
     travel_margin: float | None = None
     a_travel_speed: float | None = None
+    a_accel: float | None = None
     z_offset: float = 0.0
     first_layer_anchor_overtravel: float = 15.0
 
@@ -241,20 +242,13 @@ def split_collar(p, q):
 
 
 def subdivide(crown, p, q, h, bead_h, start=None):
-    """Split at collar, bound material distance/angular step, then adapt to
-    calibrated XYZ/A midpoint interpolation error. Not a collision proof."""
+    """Split at the collar and refine only where the machine interpolation
+    would depart from the calibrated path. Not a collision proof."""
     v0 = crown.point(*p,h) if start is None else start
     for end in split_collar(p, q):
-        length = surface_length(crown.model, p, end, bead_h)
-        n = max(1, math.ceil(length/2), math.ceil(abs(end[1]-p[1])/3))
-        x, a = p
-        last = p
-        for i in range(1, n+1):
-            next_ = (x+(end[0]-x)*i/n, a+(end[1]-a)*i/n)
-            v1 = crown.point(*next_,h)
-            yield from _refine(crown,last,next_,h,bead_h,0,v0,v1,length if n==1 else None)
-            last = next_
-            v0 = v1
+        v1 = crown.point(*end,h)
+        yield from _refine(crown,p,end,h,bead_h,0,v0,v1)
+        v0 = v1
         p = end
 
 
@@ -319,6 +313,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
     a_travel_speed = number(
         limits.a_speed if process.a_travel_speed is None else process.a_travel_speed,
         "A travel speed", .1, 600)
+    if process.a_accel is not None:
+        number(process.a_accel,"A acceleration",.1,100_000)
     limits = replace(limits, safe_z=limits.safe_z+z_offset)
     if not limits.axes[2][0] <= limits.safe_z <= limits.axes[2][1]:
         raise ValueError("Z offset moves clearance Z outside declared limits")
@@ -346,15 +342,18 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
     bead_area = (job.height*(job.width-job.height)+math.pi*(job.height/2)**2)*process.flow
     prev = None
 
-    def emit(v, e, f, layer, kind):
+    def emit(v, e, f, layer, kind, surface_distance=None):
         nonlocal prev
         if not np.isfinite(v).all() or not math.isfinite(e+f) or f <= 0:
             raise ValueError("nonfinite/invalid move")
         for value,(lo,hi),name in zip(v,limits.axes,"XYZA"):
             if not lo <= value <= hi:
                 raise ValueError(f"{name} endpoint {value:.5f} outside declared limits")
+        marker = f" ; layer={layer} kind={kind}"
+        if surface_distance is not None:
+            marker += f" surface_mm={surface_distance:.9f}"
         lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",v))
-                     +f" E{e:.7f} F{f:.6f} ; layer={layer} kind={kind}")
+                     +f" E{e:.7f} F{f:.6f}"+marker)
         prev = v.copy()
 
     def travel(v,layer):
@@ -488,6 +487,22 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         repeated = tuple((s,a+turn) for s,a in prefix)
         return path+repeated,True
 
+    def merge_collinear_points(path):
+        """Keep path corners while dropping redundant points on one segment."""
+        result = []
+        for point in path:
+            result.append(point)
+            while len(result) >= 3:
+                a,b,c = result[-3:]
+                ab = (b[0]-a[0],b[1]-a[1])
+                bc = (c[0]-b[0],c[1]-b[1])
+                cross = ab[0]*bc[1]-ab[1]*bc[0]
+                scale = max(1.,math.hypot(*ab)*math.hypot(*bc))
+                if abs(cross) > 1e-10*scale or ab[0]*bc[0]+ab[1]*bc[1] < 0.:
+                    break
+                result.pop(-2)
+        return tuple(result)
+
     for layer in range(1, job.layers+1):
         surface_speed = ((process.first_layer_speed or job.speed)
                          if layer==1 else job.speed)
@@ -530,6 +545,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                 path,is_overtravel = overtravel_ring(path,anchor_overtravel)
             else:
                 is_overtravel = False
+            path = merge_collinear_points(path)
             initial = crown.point(*path[0],nozzle_h)
             reference = prev[3] if prev is not None else limits.initial_a
             path,shift = bounded_orientation(path,reference)
@@ -578,7 +594,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
                     distance = xyz if xyz >= 1e-9 else max(da,volume/area)
                     if distance <= 1e-8:
                         raise ValueError("material segment maps to no machine motion")
-                    emit(target,volume/area,60*distance/seconds,layer,"print")
+                    emit(target,volume/area,60*distance/seconds,layer,"print",length)
             previous_material_end = path[-1]
             printed_path = True
     v = prev.copy(); v[2] = limits.safe_z

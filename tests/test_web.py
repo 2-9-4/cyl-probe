@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from cyl_probe.fixtures import synthetic
+from cyl_probe.print_export import executable_gcode
 from cyl_probe.toolpath import job_from_dict, limits_from_dict, read_object
 from cyl_probe.web import Moonraker, PreviewServer, Profiles, print_options
 
@@ -36,6 +37,9 @@ class FakeMoonraker:
     def completed_scan(self):
         return self.scan
 
+    def rotary_limits(self):
+        return {"a_speed":60.,"a_accel":1200.}
+
     def upload(self, filename, gcode):
         self.uploaded.append((filename,gcode))
         return "cyl-probe-dry-runs/" + filename
@@ -51,6 +55,22 @@ def test_print_options_expose_rotary_travel_anchor_and_z_controls():
     assert process.a_travel_speed == 420
     assert process.first_layer_anchor_overtravel == 22.5
     assert process.z_offset == -.75
+
+
+def test_rotary_acceleration_is_bounded_and_carried_into_print_start():
+    job = job_from_dict(json.loads((EXAMPLES/"grid.cylpath.json").read_text()))
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    _,_,process = print_options(job,limits,{"a_accel":800},default_a_accel=1200)
+    assert process.a_accel == 800
+    with pytest.raises(ValueError,match="registered Klipper limit"):
+        print_options(job,limits,{"a_accel":1201},default_a_accel=1200)
+
+    from cyl_probe.toolpath import compile_job
+    model,_ = synthetic()
+    text = compile_job(job,model,limits)
+    output = executable_gcode(text,model,210,0,10,800)
+    assert "CYL_PRINT_BEGIN Z=" in output
+    assert "A_ACCEL=800.000000" in output.splitlines()[1]
 
 
 def test_preview_and_upload_with_latest_scan(tmp_path):

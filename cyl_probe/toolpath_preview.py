@@ -15,7 +15,8 @@ from .toolpath import Crown
 HEADER = "; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE"
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
-                  + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)$")
+                  + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)"
+                  + r"(?: surface_mm=(" + NUMBER + r"))?$")
 FAN = re.compile(r";DRY M106 S([0-9]{1,3}) ; layer=([0-9]{1,2})$")
 
 
@@ -34,6 +35,7 @@ class Record:
     feed: float
     layer: int
     kind: str
+    surface_distance: float | None = None
 
 
 def parse_gcode(text, model):
@@ -58,8 +60,9 @@ def parse_gcode(text, model):
         m = MOVE.fullmatch(line)
         if not m:
             raise ValueError("unrecognized or executable G-code line")
-        *values, layer, kind = m.groups()
+        *values, layer, kind, surface = m.groups()
         x,y,z,a,e,f = map(float,values)
+        surface_distance = None if surface is None else float(surface)
         l = int(layer)
         if next_layer is not None and next_layer != l:
             raise ValueError("cooling command does not match the following layer")
@@ -69,6 +72,10 @@ def parse_gcode(text, model):
         if (kind in ("start","travel") and e != 0) or (
                 kind in ("print","prime") and e <= 0) or (kind=="retract" and e >= 0):
             raise ValueError("motion marker and extrusion disagree")
+        if (surface_distance is not None
+                and (kind != "print" or not math.isfinite(surface_distance)
+                     or surface_distance <= 0)):
+            raise ValueError("invalid printed surface distance")
         v = (x,y,z,a)
         if not records:
             if kind != "start" or l != 1:
@@ -80,7 +87,7 @@ def parse_gcode(text, model):
             moving = v != prev.axes
             if (kind in ("print","travel")) != moving:
                 raise ValueError("motion marker and position disagree")
-        records.append(Record(v,e,f,l,kind))
+        records.append(Record(v,e,f,l,kind,surface_distance))
     if next_layer is not None:
         raise ValueError("cooling command has no following move")
     if not records or not any(r.kind=="print" for r in records):

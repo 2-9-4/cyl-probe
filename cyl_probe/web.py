@@ -169,7 +169,8 @@ class PreviewServer(ThreadingHTTPServer):
             job = job_from_dict(json.loads(body))
             rotary = self.profiles.moonraker.rotary_limits()
             job,limits,process = print_options(
-                job,self.limits,options,default_a_speed=rotary["a_speed"])
+                job,self.limits,options,default_a_speed=rotary["a_speed"],
+                default_a_accel=rotary["a_accel"])
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
@@ -181,7 +182,7 @@ class PreviewServer(ThreadingHTTPServer):
             stem = re.sub(r"[^a-zA-Z0-9_-]+","-",name.removesuffix(".cylpath.json")).strip("-")[:60]
             filename = f"{stem or 'grid'}-{job_id[:12]}.dry.gcode"
             with self.jobs_lock:
-                self.jobs[job_id] = (filename,gcode.encode(),preview,fingerprint(model))
+                self.jobs[job_id] = (filename,gcode.encode(),preview,fingerprint(model),process.a_accel)
                 while len(self.jobs)>1 and (len(self.jobs)>3 or
                         sum(len(item[1])+len(item[2]) for item in self.jobs.values())>MAX_JOB_CACHE):
                     self.jobs.popitem(last=False)
@@ -189,12 +190,13 @@ class PreviewServer(ThreadingHTTPServer):
             return {"job":job_id,"profile":profile_summary(profile,note),"summary":summary,
                     "start_z":limits.safe_z+process.z_offset,"start_a":limits.initial_a,
                     "axial_placement":{"start":job.start,"end":job.end,"shift":job.start-file_start},
+                    "a_accel_deg_s2":process.a_accel,
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
                     "planner_available":self.klipper_tree is not None}
         finally:
             self.compile_slot.release()
 
-    def estimate(self, gcode, expected_profile, corner=10.):
+    def estimate(self, gcode, expected_profile, corner=10., a_accel=None):
         if self.klipper_tree is None:
             raise ValueError("This server has no Klipper checkout for planner estimates")
         if not self.compile_slot.acquire(blocking=False):
@@ -208,6 +210,11 @@ class PreviewServer(ThreadingHTTPServer):
             settings = self.profiles.moonraker.planner_settings()
             settings["rotary"]["instantaneous_corner_velocity"] = number(
                 10. if corner is None else corner,"A junction speed",0,100)
+            if a_accel is not None:
+                requested = number(a_accel,"A acceleration",.1,100_000)
+                if requested > settings["rotary"]["limit_accel"]+1e-9:
+                    raise ValueError("A acceleration cannot exceed the currently registered Klipper limit")
+                settings["rotary"]["limit_accel"] = requested
             # Klipper imports install signal handlers. Keep them in a dedicated
             # main-thread process and out of the threaded HTTP server.
             with tempfile.TemporaryDirectory(prefix="cyl-audit-") as directory:
@@ -230,7 +237,7 @@ class PreviewServer(ThreadingHTTPServer):
             self.compile_slot.release()
 
 
-def print_options(job, limits, options, *, default_a_speed=None):
+def print_options(job, limits, options, *, default_a_speed=None, default_a_accel=None):
     if options is None:
         options = {}
     if not isinstance(options,dict):
@@ -250,6 +257,9 @@ def print_options(job, limits, options, *, default_a_speed=None):
                   speed=value("surface_speed",.1,300,job.speed))
     a_speed = value("a_speed",.1,600,
                     default_a_speed if default_a_speed is not None else limits.a_speed)
+    a_accel = value("a_accel",.1,100_000,default_a_accel)
+    if default_a_accel is not None and a_accel > default_a_accel+1e-9:
+        raise ValueError("A acceleration cannot exceed the currently registered Klipper limit")
     limits = replace(limits,xyz_speed=value("xy_speed",.1,600,limits.xyz_speed),
                      z_speed=value("z_speed",.1,30,limits.z_speed),
                      a_speed=a_speed)
@@ -272,6 +282,7 @@ def print_options(job, limits, options, *, default_a_speed=None):
         no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
         travel_margin=value("travel_margin",0,10),
         a_travel_speed=value("a_travel_speed",.1,600,a_speed),
+        a_accel=a_accel,
         z_offset=value("z_offset",-10,10,0.),
         first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,15.),
     )
@@ -347,12 +358,12 @@ class Handler(BaseHTTPRequestHandler):
             limits = self.server.limits
             rotary = self.server.profiles.moonraker.rotary_limits()
             result["defaults"] = {"xy_speed":limits.xyz_speed,"z_speed":limits.z_speed,
-                                  "a_speed":rotary["a_speed"]}
+                                  "a_speed":rotary["a_speed"],"a_accel":rotary["a_accel"]}
             return self.send_json(200,result)
         match = re.fullmatch(r"/jobs/([a-f0-9]{32})/(preview|download)",self.path)
         if match:
             try:
-                filename,gcode,preview,_ = self.get_job(match[1])
+                filename,gcode,preview,_,_ = self.get_job(match[1])
             except ValueError as error:
                 return self.send_json(404,{"error":str(error)})
             if match[2] == "preview":
@@ -374,20 +385,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200,result)
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/estimate",self.path)
             if match:
-                _,gcode,_,expected_profile = self.get_job(match[1])
+                _,gcode,_,expected_profile,a_accel = self.get_job(match[1])
                 length = int(self.headers.get("Content-Length","0"))
                 if not 0<=length<=1024:
                     raise ValueError("Estimate settings too large")
                 options = json.loads(self.rfile.read(length) or b"{}")
                 return self.send_json(200,self.server.estimate(
-                    gcode,expected_profile,options.get("a_junction_speed",10)))
+                    gcode,expected_profile,options.get("a_junction_speed",10),a_accel))
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload-print",self.path)
             if match:
                 length = int(self.headers.get("Content-Length","0"))
                 if not 0<length<=1024:
                     raise ValueError("Printable upload needs temperature settings")
                 options = json.loads(self.rfile.read(length))
-                filename,gcode,_,expected_profile = self.get_job(match[1])
+                filename,gcode,_,expected_profile,a_accel = self.get_job(match[1])
                 server = self.server
                 moonraker = server.profiles.moonraker
                 settings = moonraker.planner_settings()
@@ -397,20 +408,20 @@ class Handler(BaseHTTPRequestHandler):
                 bed = number(options.get("bed",0),"Bed temperature",0,
                              settings["bed"].get("max_temp",0))
                 junction = number(options.get("junction",10),"A junction speed",0,100)
-                report = server.estimate(gcode,expected_profile,junction)
+                report = server.estimate(gcode,expected_profile,junction,a_accel)
                 if report["stock_rejections"]:
                     raise ValueError("Klipper rejected moves in this job. Review the estimate.")
                 profile,_ = server.profiles.current()
                 model = model_from_profile(profile)
                 if fingerprint(model) != expected_profile:
                     raise ValueError("The active profile changed. Compile the cylinder path again.")
-                output = executable_gcode(gcode.decode(),model,hotend,bed,junction)
+                output = executable_gcode(gcode.decode(),model,hotend,bed,junction,a_accel)
                 path = moonraker.upload(filename.replace(".dry.gcode",".gcode"),
                                        output.encode(),"cyl-probe-prints")
                 return self.send_json(200,{"path":path})
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload",self.path)
             if match:
-                filename,gcode,_,expected_profile = self.get_job(match[1])
+                filename,gcode,_,expected_profile,_ = self.get_job(match[1])
                 self.server.profiles.refresh()
                 profile,_ = self.server.profiles.current()
                 if fingerprint(model_from_profile(profile)) != expected_profile:

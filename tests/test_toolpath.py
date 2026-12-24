@@ -232,6 +232,17 @@ def test_multi_layer_ring_volume_and_winding():
     assert "Reconstructed from emitted physical XYZA/E" in render_html(text,model)
 
 
+def test_straight_crown_ring_is_not_split_into_short_stop_start_moves():
+    text,model = compiled(document(layers=1))
+    records = parse_gcode(text,model)
+    printed = [record for record in records if record.kind=="print"]
+    # The concentric crown has a linear A/E machine path, so geometry-based
+    # refinement can preserve the full overtravel contour as one G1 move.
+    assert len(printed) == 1
+    assert printed[0].surface_distance == pytest.approx(
+        2*math.pi*(model.radius(30-COLLAR)+.1)*375/360,rel=1e-8)
+
+
 def test_large_preview_uses_compact_float_arrays():
     text,model = compiled()
     data = preview_data(text,model)

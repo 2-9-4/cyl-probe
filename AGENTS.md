@@ -18,6 +18,20 @@ Compatibility update: legacy Klipper commit 0532a41c752df66f149cf55d779072f420ee
 
 Runtime setup: user confirmed QGL cannot run after mounting and PLA mandrel requires cold probing. Installed config declares fixture installed, cold probing, reverse-X stations and explicit safe G28 allowance; scanner leaves QGL/mesh/print/native probe guards active. G28 ends at X175 Y175 Z10; separately verified moves Z175 then X235 Y25. Runtime values are volatile until manually copied into config.
 
+Current user reports the printer is actively printing. Do not connect to it,
+restart Klipper, change printer config, or deploy code during this print.
+Surface/flow work in this checkout is offline and not deployed: deposition
+segments now split on calibrated transform error rather than a fixed 2 mm /
+3° limit; dry moves include surface distance for native planner rate
+evaluation; the preview has a per-job A acceleration control bounded by the
+registered Klipper limit. See the 2026-12-24 entry in
+`docs/COMMISSIONING.md`. A trapezoid regression compares 120 segmented ring
+moves against one continuous move and asserts materially lower time-weighted
+rate variation. The 77-test offline suite passed except the
+socket-binding preview test, which the workspace sandbox blocks. The exact
+Klipper checkout could not be fetched locally, so the updated native planner
+rate evaluator has not yet been run on the large jobs.
+
 ## Printer access, config Git and deployment
 
 - Connect to the printer with the user's configured SSH alias: `ssh voron`. Never put credentials in a command URL, shell history, code, logs, or this file. Use an interactive prompt or an approved credential manager. The private Gitea repo is named `klipper_config`; get its host from the owner-provided context rather than hardcoding a private LAN address here.

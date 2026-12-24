@@ -5,6 +5,7 @@ initialized. The model assumes a homed/registered machine, raw absolute
 XYZA and relative E at unity overrides, and extrusion at working heat.
 """
 from collections import Counter
+from array import array
 import math
 import sys
 from types import SimpleNamespace
@@ -81,6 +82,14 @@ def audit_records(records, make_move, lookahead, head, core):
     high_ratio_allowance = 0
     peak_a_speed = peak_e_speed = 0.
     planned_phases = Counter()
+    rate_values = {key:array("d") for key in (
+        "target_surface_mm_s","planned_surface_mm_s",
+        "target_flow_mm3_s","planned_flow_mm3_s")}
+    moves_below_90 = 0
+    slowest = []
+    ratio_bins = [0.] * 1000
+    ratio_seconds = ratio_sum = ratio_sq_sum = 0.
+    ratio_min,ratio_max = math.inf,0.
     first = records[0].axes
     position = (first[0],first[1],first[2],0.,first[3])
     extruder, rotary = head.extra_axes
@@ -88,12 +97,64 @@ def audit_records(records, make_move, lookahead, head, core):
 
     def flush(lazy=False):
         nonlocal planned_time,peak_a_speed,peak_e_speed
+        nonlocal ratio_seconds,ratio_sum,ratio_sq_sum,ratio_min,ratio_max
+        nonlocal moves_below_90,slowest
         for move in lookahead.flush(lazy=lazy):
             duration = move.accel_t+move.cruise_t+move.decel_t
             planned_time += duration
             planned_phases[move.audit_phase] += duration
             peak_a_speed = max(peak_a_speed,abs(move.axes_r[4])*move.cruise_v)
             peak_e_speed = max(peak_e_speed,abs(move.axes_r[3])*move.cruise_v)
+            surface = getattr(move,"audit_surface_distance",None)
+            if surface is not None and duration > 0.:
+                flow_volume = move.audit_flow_volume
+                rate_ratio = move.audit_target_seconds/duration
+                sample = {
+                    "record":move.audit_record,
+                    "layer":move.audit_layer,
+                    "target_surface_mm_s":move.audit_target_surface_rate,
+                    "planned_surface_mm_s":surface/duration,
+                    "target_flow_mm3_s":flow_volume/move.audit_target_seconds,
+                    "planned_flow_mm3_s":flow_volume/duration,
+                    "rate_ratio":rate_ratio,
+                }
+                for key in rate_values:
+                    rate_values[key].append(sample[key])
+                moves_below_90 += rate_ratio < .9
+                if len(slowest) < 10 or rate_ratio < slowest[-1]["rate_ratio"]:
+                    slowest.append(sample)
+                    slowest.sort(key=lambda item:item["rate_ratio"])
+                    del slowest[10:]
+                command_speed = move.audit_command_speed
+                def accumulate_ratio(value,seconds):
+                    nonlocal ratio_seconds,ratio_sum,ratio_sq_sum,ratio_min,ratio_max
+                    if seconds <= 0.:
+                        return
+                    ratio = max(0.,value/command_speed)
+                    index = min(len(ratio_bins)-1,int(ratio*len(ratio_bins)/1.5))
+                    ratio_bins[index] += seconds
+                    ratio_seconds += seconds
+                    ratio_sum += ratio*seconds
+                    ratio_sq_sum += ratio*ratio*seconds
+                    ratio_min = min(ratio_min,ratio)
+                    ratio_max = max(ratio_max,ratio)
+
+                # Klipper's trapezoid is linear in scalar move speed during
+                # acceleration/deceleration. Sample those ramps by time and
+                # weight each sample by its interval; cruise is exact.
+                ramp_samples = 12
+                if move.accel_t > 0.:
+                    for sample in range(ramp_samples):
+                        fraction = (sample+.5)/ramp_samples
+                        velocity = move.start_v+(move.cruise_v-move.start_v)*fraction
+                        accumulate_ratio(velocity,move.accel_t/ramp_samples)
+                if move.cruise_t > 0.:
+                    accumulate_ratio(move.cruise_v,move.cruise_t)
+                if move.decel_t > 0.:
+                    for sample in range(ramp_samples):
+                        fraction = (sample+.5)/ramp_samples
+                        velocity = move.cruise_v+(move.end_v-move.cruise_v)*fraction
+                        accumulate_ratio(velocity,move.decel_t/ramp_samples)
 
     for index, record in enumerate(records[1:],2):
         x,y,z,a = record.axes
@@ -104,6 +165,16 @@ def audit_records(records, make_move, lookahead, head, core):
         dx,dy,dz,de,da = move.axes_d
         move.audit_phase = (("z_travel" if dz else "a_travel" if da else "xy_travel")
                             if record.kind=="travel" else record.kind)
+        if record.kind == "print" and record.surface_distance is not None:
+            target_seconds = move.move_d/(record.feed/60.)
+            if target_seconds > 0.:
+                move.audit_surface_distance = record.surface_distance
+                move.audit_target_surface_rate = record.surface_distance/target_seconds
+                move.audit_flow_volume = record.extrusion*extruder.filament_area
+                move.audit_target_seconds = target_seconds
+                move.audit_command_speed = record.feed/60.
+                move.audit_record = index
+                move.audit_layer = record.layer
         rotary_degrees += abs(da)
         nominal_time += move.move_d/(record.feed/60.)
         if record.kind == "print":
@@ -135,6 +206,62 @@ def audit_records(records, make_move, lookahead, head, core):
 
     if not rejected:
         flush()
+
+    def distribution(key):
+        values = sorted(rate_values[key])
+        if not values:
+            return None
+        def percentile(fraction):
+            position = fraction*(len(values)-1)
+            lower = math.floor(position)
+            upper = math.ceil(position)
+            return values[lower]+(values[upper]-values[lower])*(position-lower)
+        average = sum(values)/len(values)
+        variance = sum((value-average)**2 for value in values)/len(values)
+        return {"mean":average,"min":values[0],"p05":percentile(.05),
+                "median":percentile(.5),"p95":percentile(.95),"max":values[-1],
+                "coefficient_of_variation":math.sqrt(variance)/average if average else 0.}
+
+    if ratio_seconds:
+        cumulative = 0.
+        percentiles = {}
+        for fraction in (.05,.5,.95):
+            target_seconds = ratio_seconds*fraction
+            cumulative = 0.
+            for index,seconds in enumerate(ratio_bins):
+                cumulative += seconds
+                if cumulative >= target_seconds:
+                    percentiles[f"p{int(fraction*100):02d}"] = (index+.5)*1.5/len(ratio_bins)
+                    break
+        ratio_mean = ratio_sum/ratio_seconds
+        ratio_cv = math.sqrt(max(0.,ratio_sq_sum/ratio_seconds-ratio_mean**2))/ratio_mean
+        instantaneous_rate_evaluation = {
+            "status":"available",
+            "seconds":ratio_seconds,
+            "fraction_of_emitted_target":{
+                "mean":ratio_mean,"min":ratio_min,"max":ratio_max,
+                **percentiles,"coefficient_of_variation":ratio_cv,
+            },
+        }
+    else:
+        instantaneous_rate_evaluation = {
+            "status":"missing_surface_annotations","seconds":0.,
+            "fraction_of_emitted_target":None,
+        }
+    surface_rate_evaluation = {
+        "status":"available" if rate_values["planned_surface_mm_s"] else "missing_surface_annotations",
+        "moves":len(rate_values["planned_surface_mm_s"]),
+        "target_surface_mm_s":distribution("target_surface_mm_s"),
+        "planned_surface_mm_s":distribution("planned_surface_mm_s"),
+        "target_flow_mm3_s":distribution("target_flow_mm3_s"),
+        "planned_flow_mm3_s":distribution("planned_flow_mm3_s"),
+        "moves_below_90_percent_target":moves_below_90,
+        "slowest_moves":[{key:sample[key] for key in (
+            "record","layer","target_surface_mm_s","planned_surface_mm_s",
+            "target_flow_mm3_s","planned_flow_mm3_s","rate_ratio")}
+            for sample in slowest],
+        "time_weighted_instantaneous":instantaneous_rate_evaluation,
+    }
     return {
         "status":"rejected_by_planner" if rejected else "static_checks_only",
         "records":len(records),
@@ -152,6 +279,7 @@ def audit_records(records, make_move, lookahead, head, core):
         "lookahead_phases_seconds":None if rejected else dict(planned_phases),
         "peak_planned_a_deg_s":None if rejected else peak_a_speed,
         "peak_planned_e_mm_s_before_pressure_advance":None if rejected else peak_e_speed,
+        "deposition_rate_evaluation":surface_rate_evaluation,
     }
 
 

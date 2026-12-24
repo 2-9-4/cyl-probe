@@ -115,3 +115,36 @@ Read-only inspection of a recent uploaded `a_tool` G-code showed the second laye
 The orientation pass now scores both legal directions using XYZ, A-only travel speed, and required Z travel before choosing an endpoint. The planner's first pass also uses the configured non-extruding A travel speed. The optimized two-stroke regression test now confirms that it keeps the nearby axial endpoint even when the opposite direction has a slightly better A phase.
 
 Commit `9114b12` was deployed by fast-forwarding the Pi checkout and restarting only `cyl-probe-web.service`. A live compile of the supplied `a_tool.cylpath.json` with stroke ordering enabled produced 218 second-layer stroke blocks: 215 of 217 endpoint gaps were under 2 mm, 2 were over 100 mm, and the largest was 190.49 mm. The output was commented-only and was not uploaded to Moonraker or printed. The 68-test offline suite and three non-socket web tests passed; the socket-binding web test was excluded locally. Klipper PID `11595` remained unchanged. This validates the route calculation and preview compiler, not physical layer clearance or deposition quality.
+
+## Surface-rate and flow-rate planner update (2026-12-24)
+
+The compiler's fixed 2 mm / 3 degree deposition subdivision could emit many
+short G1 segments even when a calibrated crown contour maps to a straight
+machine A/E path. The reviewed Klipper `Move` implementation treats a move
+with no XYZ displacement as an extra-axis/extrusion move, which bypasses the
+ordinary kinematic junction calculation. The compiler now splits at the
+collar and refines only when calibrated XYZ/A midpoint interpolation error
+exceeds 0.02 mm / 0.02 degrees. Adjacent collinear artwork points are merged.
+Each dry-run deposition record carries its integrated material surface length.
+
+The offline native planner audit now reports target and planned per-move
+surface speed and flow distributions, p05/p95, coefficient of variation,
+below-90%-target count, and the slowest records. It also samples the exact
+Klipper trapezoid acceleration/cruise/deceleration phases to report
+time-weighted instantaneous rate as a fraction of the emitted target. A
+synthetic pure-A regression models 120 three-degree stop/start moves versus
+one full ring: the continuous move's rate coefficient of variation is less
+than one quarter of the segmented case, with p05 improving by more than 50
+percentage points. A per-job rotary acceleration control defaults to the
+registered A limit, rejects larger values, and is restored by
+`CYL_PRINT_END` after queued motion completes.
+
+Offline checks passed 77 tests with the socket-binding preview-server test
+excluded by this workspace's sandbox. The synthetic example grid compiled to
+271 deposition moves (406 total records); this is a geometry/compiler check,
+not a timing result for either supplied large job. The local environment
+could not fetch the exact Klipper checkout, and no live planner audit or
+printer interaction was performed. The current print is unaffected; these
+changes are only in this development checkout. Actual planned rates for the
+large jobs, pressure advance, extrusion response, motion smoothness, first
+layer and physical clearance remain unverified.

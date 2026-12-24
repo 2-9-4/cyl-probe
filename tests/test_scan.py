@@ -621,7 +621,8 @@ def test_print_begin_checks_registered_angle_after_loading_probe_objects(angle):
     scanner.print_corner = None
     scanner.legacy_rotary = scanner.point_only = scanner.armed = False
     scanner.fixture_installed = True
-    scanner.rotary = SimpleNamespace(instant_corner_v=1.)
+    scanner.a_accel = 50.
+    scanner.rotary = SimpleNamespace(instant_corner_v=1.,gaxis_limit_accel=40.)
     toolhead = object()
     scanner._objects = lambda: (toolhead, object(), object(), 4, 0.)
     scanner._state = lambda *args: ((20., 35., 172., 0., angle), {})
@@ -630,7 +631,7 @@ def test_print_begin_checks_registered_angle_after_loading_probe_objects(angle):
     scanner.printer = SimpleNamespace(lookup_object=objects.get)
     commands = []
     scanner.gcode = SimpleNamespace(run_script_from_command=commands.append)
-    cmd = FakeCommand(Z=172., A=0., JUNCTION=2.)
+    cmd = FakeCommand(Z=172., A=0., JUNCTION=2., A_ACCEL=30.)
     if angle:
         with pytest.raises(RuntimeError, match="physically indexed A0"):
             scanner.print_begin(cmd)
@@ -638,5 +639,45 @@ def test_print_begin_checks_registered_angle_after_loading_probe_objects(angle):
     else:
         scanner.print_begin(cmd)
         assert scanner.rotary.instant_corner_v == 2.
+        assert scanner.rotary.gaxis_limit_accel == 30.
         assert commands == ["M220 S100\nM221 S100"]
+        scanner.print_end(None)
+        assert scanner.rotary.instant_corner_v == 1.
+        assert scanner.rotary.gaxis_limit_accel == 40.
     assert not scanner.print_armed
+
+
+def test_print_begin_rejects_rotary_acceleration_above_registered_limit():
+    scanner = object.__new__(CylProbeScan)
+    scanner.print_armed = True
+    scanner.print_corner = None
+    scanner.legacy_rotary = scanner.point_only = scanner.armed = False
+    scanner.fixture_installed = True
+    scanner.a_accel = 50.
+    scanner.rotary = SimpleNamespace(instant_corner_v=1.,gaxis_limit_accel=40.)
+    scanner._objects = lambda: (object(),object(),object(),4,0.)
+    scanner._state = lambda *args: ((20.,35.,172.,0.,0.),{})
+    scanner._watch_motors = lambda th: None
+    scanner.printer = SimpleNamespace(
+        lookup_object=lambda name,default=None: SimpleNamespace(base_position=[0.]*5)
+        if name=="gcode_move" else default)
+    commands=[]
+    scanner.gcode = SimpleNamespace(run_script_from_command=commands.append)
+    with pytest.raises(RuntimeError,match="Invalid rotary start parameters"):
+        scanner.print_begin(FakeCommand(Z=172.,A=0.,JUNCTION=2.,A_ACCEL=41.))
+    assert scanner.rotary.gaxis_limit_accel == 40.
+    assert not commands
+
+
+def test_invalidate_restores_temporary_print_acceleration_and_corner_limit():
+    scanner = object.__new__(CylProbeScan)
+    rotary = SimpleNamespace(instant_corner_v=10.,gaxis_limit_accel=200.)
+    scanner.print_corner = (rotary,1.,800.)
+    scanner.armed = True
+    scanner.print_armed = True
+    scanner.invalidate()
+    assert rotary.instant_corner_v == 1.
+    assert rotary.gaxis_limit_accel == 800.
+    # Keep the print lock set after an interruption so scan/home commands stay
+    # blocked until the operator runs CYL_PRINT_END.
+    assert scanner.print_corner is not None

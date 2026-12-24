@@ -64,6 +64,11 @@ explicit limits, then inspect the reconstructed material/machine G-code
 paths in a standalone HTML viewer. Supports repeated radial layers,
 unwrapped winding and skew/eccentricity-aware crown mapping.
 **The generated G-code is fully commented out; printing is not enabled.**
+The compiler now preserves straight crown contours as long moves, refines
+curved transforms against a 0.02 mm / 0.02° midpoint tolerance, and records
+surface distance so the native planner audit can report per-move and
+time-weighted instantaneous surface/flow rates. Rotary acceleration can be
+lowered per job within the registered Klipper limit.
 
 ## Pi-hosted toolpath preview
 

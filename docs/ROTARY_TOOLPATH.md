@@ -90,7 +90,10 @@ speed** sets the rotary instantaneous corner velocity used by the printable
 job wrapper. Its default is 10°/s, matching the upper setting in the existing
 offline sensitivity comparison. It affects velocity changes at transitions
 between pure rotary and other moves; review the native Klipper estimate before
-printing. Neither setting changes machine motor limits.
+printing. **Rotary acceleration** defaults to the currently registered A
+acceleration limit. A lower value is applied only for the rotary job and
+restored after `CYL_PRINT_END`; values above the registered limit are rejected.
+Neither speed nor acceleration setting raises the configured machine limit.
 
 **Z offset from cylinder** shifts every generated machine Z coordinate,
 including staged clearance, by the requested amount. Positive values raise
@@ -106,6 +109,15 @@ estimate includes modeled acceleration, junctions and speed caps. The default
 A junction speed is 10°/s. Both
 estimates exclude heating and setup, and neither includes physical gap,
 flow or cooling validation.
+
+The Klipper estimate also evaluates every annotated deposition move. It
+reports p05–p95 planned per-move average surface speed and volumetric flow,
+plus the count of moves below 90% of their emitted-feed target. It also
+reports time-weighted p05–p95 instantaneous rate as a fraction of the emitted
+target and its coefficient of variation, including acceleration, cruise and
+deceleration phases. Use these measurements to compare surface speed and
+rotary acceleration choices before producing printable G-code. They do not
+model pressure advance, melt response or actual motor behavior.
 
 **Optimize stroke order and ring seams** chooses nearby endpoints using XY, A and
 Z travel time. The final direction choice uses the full XYZ/A reposition cost,
@@ -220,12 +232,14 @@ For each station and material azimuth solve the shaft angle that makes
 that material point the uppermost point of its ring, taking into account
 fitted shaft yaw/pitch, mandrel tilt and eccentricity. Apply layer
 height radially in the mandrel frame (nozzle H = layer × layer height).
-Split moves at the collar transition, at 2 mm material arc length /
-3 degrees, and further on sampled XYZ/A midpoint error > 0.02 mm /
-0.02 degrees. Integrate material distance at the bead mid-height and
-compute filament from a rounded-rectangle bead section. Repeat exactly
-the same centerlines for each radial layer. At crossings, both strokes
-deposit: expect potential buildup; no overlap compensation yet.
+Split moves at the collar transition and when sampled XYZ/A midpoint error
+exceeds 0.02 mm / 0.02 degrees. Integrate material distance at the bead
+mid-height and compute filament from a rounded-rectangle bead section. Each
+deposition record carries its modeled surface distance for the native planner
+rate evaluator. Straight crown contours stay as long moves instead of being
+artificially divided into short stop/start commands. Repeat exactly the same
+centerlines for each radial layer. At crossings, both strokes deposit: expect
+potential buildup; no overlap compensation yet.
 
 Between paths: retract (except before the first stroke), lift to the
 declared global clearance, rotate independently, reposition XYZ at
@@ -239,9 +253,13 @@ Candidate G1 feed for a mixed move uses XYZ distance divided by time
 from physical surface distance and declared velocity limits; pure A travel
 uses the separate non-extruding travel speed in degrees/min. This is not proof
 of stock Klipper extrusion, acceleration, lookahead or pressure advance
-behavior. Near-rotary moves must be characterized before any hardware
-printing. The compiler does not use a residual runout map (not implemented in
-main yet).
+behavior. In the reviewed Klipper revision, a move with no XYZ displacement
+uses the extra-axis/extrusion move path and is excluded from ordinary
+kinematic junction calculation; keeping transform-exact circular contours as
+one command avoids unnecessary stop/start boundaries. See the pinned
+[Klipper `Move` implementation](https://github.com/Klipper3d/klipper/blob/9ef7a5b018ce7e5c35ea1a5f25ffe332d9bf9247/klippy/toolhead.py#L1408).
+Near-rotary moves must still be characterized before any hardware printing.
+The compiler does not use a residual runout map (not implemented in main yet).
 
 **All commands including G90, M83 and G1 are prefixed with `;DRY `.**
 The strict parser recognizes only this restricted format, with absolute

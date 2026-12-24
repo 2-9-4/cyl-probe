@@ -371,7 +371,12 @@ class CylProbeScan:
             z = gcmd.get_float("Z")
             a = gcmd.get_float("A")
             corner = gcmd.get_float("JUNCTION")
-            if not all(map(math.isfinite,(z,a,corner))) or not 0.<=corner<=100.:
+            rotary = self.rotary
+            requested_a_accel = gcmd.get_float("A_ACCEL",rotary.gaxis_limit_accel)
+            accel_ceiling = min(self.a_accel,rotary.gaxis_limit_accel)
+            if (not all(map(math.isfinite,(z,a,corner,requested_a_accel)))
+                    or not 0.<=corner<=100. or requested_a_accel<=0.
+                    or requested_a_accel>accel_ceiling+1e-9):
                 raise ValueError("Invalid rotary start parameters")
             if abs(position[2]-z)>.02 or abs(position[idx]-a)>.002:
                 raise ValueError("Stage at job clearance Z%.3f and physically indexed A%.3f"%(z,a))
@@ -384,16 +389,14 @@ class CylProbeScan:
             self._watch_motors(th)
         except (ValueError,AttributeError,IndexError) as error:
             raise gcmd.error(str(error))
-        self.print_corner = (self.rotary,self.rotary.instant_corner_v)
+        self.print_corner = (rotary,rotary.instant_corner_v,rotary.gaxis_limit_accel)
         self.rotary.instant_corner_v = corner
+        self.rotary.gaxis_limit_accel = requested_a_accel
         self.gcode.run_script_from_command("M220 S100\nM221 S100")
 
     def print_end(self,gcmd):
         self.gcode.run_script_from_command("M400\nTURN_OFF_HEATERS\nM107")
-        if self.print_corner is not None:
-            rotary,corner = self.print_corner
-            rotary.instant_corner_v = corner
-            self.print_corner = None
+        self._restore_print_limits(clear=True)
         self.print_armed = False
 
     def _print_cancel(self,gcmd,ordinary):
@@ -415,9 +418,18 @@ class CylProbeScan:
                 raise ValueError("%s must be off and cooled to <= %.1f C (actual %.1f, target %.1f)"%
                                  (name,self.cold_max_temp,temp,target))
 
+    def _restore_print_limits(self,clear=False):
+        if getattr(self,"print_corner",None) is not None:
+            rotary,corner,accel = self.print_corner
+            rotary.instant_corner_v = corner
+            rotary.gaxis_limit_accel = accel
+            if clear:
+                self.print_corner = None
+
     def invalidate(self,*args):
         self.armed = False
         self.print_armed = False
+        self._restore_print_limits()
         self.fault = "Homing, shutdown, disconnect or motor-off event"
 
     def _motor_state(self, print_time, enabled):
