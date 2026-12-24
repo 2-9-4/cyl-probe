@@ -213,3 +213,14 @@ Commit `bef8135` was deployed to the Pi on 2026-12-24 by fast-forwarding
 reports the deployed commit, the service is active on port 8086, and the page
 serves the cuff-distance control. No Klipper restart or printer G-code/motion
 command was sent for this correction.
+
+The owner later confirmed Klipper was safe to restart. On 2026-12-24 the
+checkout was verified at `5e7f375`, the scanner symlink resolved to the Pi
+checkout and its hashes matched, and both Klipper and the preview service were
+restarted. Moonraker then reported Klipper `ready` (PID 43791), with
+`toolhead.homed_axes` empty. Scanner status is disarmed, 180 points, index 0,
+fixture installed, cold probing enabled, fixture G28 allowed, A speed
+600°/s, and A acceleration 1200°/s². Extruder and bed targets are 0°C; actual
+temperatures were 21.48°C and 22.57°C. No homing or motion command was issued
+after restart. A is unregistered and XYZ are unhomed, so the next start must
+be operator controlled.

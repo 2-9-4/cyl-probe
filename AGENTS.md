@@ -18,22 +18,26 @@ Compatibility update: legacy Klipper commit 0532a41c752df66f149cf55d779072f420ee
 
 Runtime setup: user confirmed QGL cannot run after mounting and PLA mandrel requires cold probing. Installed config declares fixture installed, cold probing, reverse-X stations and explicit safe G28 allowance; scanner leaves QGL/mesh/print/native probe guards active. G28 ends at X175 Y175 Z10; separately verified moves Z175 then X235 Y25. Runtime values are volatile until manually copied into config.
 
-Current user reports the printer is actively printing. Do not connect to it,
-restart Klipper, change printer config, or deploy code during this print.
-Surface/flow work deploys as a slicer-only update during the active print; the
-scanner source can be copied to the Pi, but remains unloaded until Klipper is
-restarted after printing. Deposition
-segments now split on calibrated transform error rather than a fixed 2 mm /
-3° limit; dry moves include surface distance for native planner rate
-evaluation; the preview has a per-job A acceleration control bounded by the
-registered Klipper limit, and the control stays hidden until the loaded
-scanner module reports support. See the 2026-12-24 entry in
-`docs/COMMISSIONING.md`. A trapezoid regression compares 120 segmented ring
-moves against one continuous move and asserts materially lower time-weighted
-rate variation. The 78-test offline suite passed except the
-socket-binding preview test, which the workspace sandbox blocks. The exact
-Klipper checkout could not be fetched locally, so the updated native planner
-rate evaluator has not yet been run on the large jobs.
+The owner approved a Klipper restart on 2026-12-24 after the cuff preview
+correction. The latest public code commit `5e7f375` is deployed on the Pi,
+including the GitHub first-layer/alternating-orientation update. The preview
+service is active on port 8086. Cuff rings run before other paths on each
+layer; axial paths use the configured cuff overlap, theta loops inside cuffs
+are removed, other paths stop half a bead width before the cuff, and the
+preview samples rotary moves so full rings render as contours. See
+`docs/COMMISSIONING.md` for the deployment and verification record.
+
+After the owner-approved restart, Moonraker reports Klipper `ready` with
+process ID 43791 and `homed_axes` empty. Scanner status is disarmed with 180
+points and index 0; the fixture remains installed, cold probing is enabled,
+fixture G28 is allowed, and the scanner reports A speed 600°/s and acceleration
+1200°/s². Extruder and bed targets are 0°C. No homing or physical motion was
+issued after restart. A is unregistered and XYZ are unhomed; the owner must
+perform the next safe start. No printing has been qualified. The offline suite
+passed 88 tests, with the socket-binding preview test excluded because the
+workspace sandbox blocks local listener binding. The exact Klipper checkout
+could not be fetched locally, so the updated native planner rate evaluator has
+not yet been run on the large jobs.
 
 ## Printer access, config Git and deployment
 
