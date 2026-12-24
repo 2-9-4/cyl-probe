@@ -93,7 +93,9 @@ between pure rotary and other moves; review the native Klipper estimate before
 printing. **Rotary acceleration** defaults to the currently registered A
 acceleration limit. A lower value is applied only for the rotary job and
 restored after `CYL_PRINT_END`; values above the registered limit are rejected.
-Neither speed nor acceleration setting raises the configured machine limit.
+The control is shown only when the loaded scanner module reports support;
+until then the slicer keeps using Klipper's registered limit. Neither speed
+nor acceleration setting raises the configured machine limit.
 
 **Z offset from cylinder** shifts every generated machine Z coordinate,
 including staged clearance, by the requested amount. Positive values raise

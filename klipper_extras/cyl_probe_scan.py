@@ -321,6 +321,7 @@ class CylProbeScan:
                      if self.points and self.index == len(self.points) else None)
         return dict(self.settings,armed=self.armed,
                     cold_probe_active=self.cold_probe_active,
+                    print_accel_override=True,
                     points=len(self.points),index=self.index,
                     completed_scan=self.loaded_scan or completed)
 

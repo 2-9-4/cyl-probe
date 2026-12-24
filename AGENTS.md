@@ -20,14 +20,17 @@ Runtime setup: user confirmed QGL cannot run after mounting and PLA mandrel requ
 
 Current user reports the printer is actively printing. Do not connect to it,
 restart Klipper, change printer config, or deploy code during this print.
-Surface/flow work in this checkout is offline and not deployed: deposition
+Surface/flow work deploys as a slicer-only update during the active print; the
+scanner source can be copied to the Pi, but remains unloaded until Klipper is
+restarted after printing. Deposition
 segments now split on calibrated transform error rather than a fixed 2 mm /
 3° limit; dry moves include surface distance for native planner rate
 evaluation; the preview has a per-job A acceleration control bounded by the
-registered Klipper limit. See the 2026-12-24 entry in
+registered Klipper limit, and the control stays hidden until the loaded
+scanner module reports support. See the 2026-12-24 entry in
 `docs/COMMISSIONING.md`. A trapezoid regression compares 120 segmented ring
 moves against one continuous move and asserts materially lower time-weighted
-rate variation. The 77-test offline suite passed except the
+rate variation. The 78-test offline suite passed except the
 socket-binding preview test, which the workspace sandbox blocks. The exact
 Klipper checkout could not be fetched locally, so the updated native planner
 rate evaluator has not yet been run on the large jobs.

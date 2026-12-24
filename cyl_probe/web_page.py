@@ -54,7 +54,7 @@ PAGE = """<!doctype html>
             <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
             <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
             <label>Deposition rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
-            <label>Rotary acceleration (°/s²)<input name="a_accel" type="number" min="0.1" max="100000" step="any" placeholder="Registered Klipper limit"></label>
+            <label id="aAccelControl">Rotary acceleration (°/s²)<input name="a_accel" type="number" min="0.1" max="100000" step="any" placeholder="Registered Klipper limit"></label>
             <label>Non-extruding A travel speed (°/s)<input name="a_travel_speed" type="number" min="0.1" max="600" step="any" placeholder="Deposition rotary speed"></label>
             <label>Z offset from cylinder (mm)<input name="z_offset" type="number" min="-10" max="10" step="any" value="0"></label>
             <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
@@ -130,8 +130,10 @@ function showProfile(p) {
   el("profile").textContent = p.message + details;
   if (p.defaults) {
     for (const [key, value] of Object.entries(p.defaults)) {
-      el("compile").elements.namedItem(key).placeholder = value;
+      const control = el("compile").elements.namedItem(key);
+      if (control) control.placeholder = value;
     }
+    el("aAccelControl").hidden = p.defaults.a_accel_override_supported !== true;
   }
 }
 
@@ -149,7 +151,7 @@ function showMetrics(data) {
     ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
     ["Surface path", `${(data.summary.chord_length_mm / 1000).toFixed(1)} m`],
     ["Z lifts / largest", `${t.z_lifts} / ${t.largest_lift_mm.toFixed(2)} mm`],
-    ["Rotary acceleration", `${data.a_accel_deg_s2.toFixed(0)} °/s²`],
+    ["Rotary acceleration", data.a_accel_deg_s2 == null ? "Klipper default" : `${data.a_accel_deg_s2.toFixed(0)} °/s²`],
     ["Peak flow", `${data.peak_flow_mm3_s.toFixed(2)} mm³/s`]
   ];
   el("metrics").replaceChildren();

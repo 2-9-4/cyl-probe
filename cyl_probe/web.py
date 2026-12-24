@@ -49,7 +49,7 @@ class Moonraker:
 
     def rotary_limits(self):
         status = self.request(
-            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel")["status"]
+            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,print_accel_override")["status"]
         return status["cyl_probe_scan"]
 
     def planner_settings(self):
@@ -168,9 +168,11 @@ class PreviewServer(ThreadingHTTPServer):
             model = model_from_profile(profile)
             job = job_from_dict(json.loads(body))
             rotary = self.profiles.moonraker.rotary_limits()
+            accel_override_supported = rotary.get("print_accel_override") is True
             job,limits,process = print_options(
                 job,self.limits,options,default_a_speed=rotary["a_speed"],
-                default_a_accel=rotary["a_accel"])
+                default_a_accel=rotary["a_accel"] if accel_override_supported else None,
+                a_accel_supported=accel_override_supported)
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
@@ -237,7 +239,8 @@ class PreviewServer(ThreadingHTTPServer):
             self.compile_slot.release()
 
 
-def print_options(job, limits, options, *, default_a_speed=None, default_a_accel=None):
+def print_options(job, limits, options, *, default_a_speed=None, default_a_accel=None,
+                  a_accel_supported=True):
     if options is None:
         options = {}
     if not isinstance(options,dict):
@@ -257,6 +260,8 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
                   speed=value("surface_speed",.1,300,job.speed))
     a_speed = value("a_speed",.1,600,
                     default_a_speed if default_a_speed is not None else limits.a_speed)
+    if not a_accel_supported and "a_accel" in options:
+        raise ValueError("Per-job A acceleration requires the updated Klipper scanner module to be loaded")
     a_accel = value("a_accel",.1,100_000,default_a_accel)
     if default_a_accel is not None and a_accel > default_a_accel+1e-9:
         raise ValueError("A acceleration cannot exceed the currently registered Klipper limit")
@@ -358,7 +363,11 @@ class Handler(BaseHTTPRequestHandler):
             limits = self.server.limits
             rotary = self.server.profiles.moonraker.rotary_limits()
             result["defaults"] = {"xy_speed":limits.xyz_speed,"z_speed":limits.z_speed,
-                                  "a_speed":rotary["a_speed"],"a_accel":rotary["a_accel"]}
+                                  "a_speed":rotary["a_speed"],
+                                  "a_accel_override_supported":
+                                      rotary.get("print_accel_override") is True}
+            if result["defaults"]["a_accel_override_supported"]:
+                result["defaults"]["a_accel"] = rotary["a_accel"]
             return self.send_json(200,result)
         match = re.fullmatch(r"/jobs/([a-f0-9]{32})/(preview|download)",self.path)
         if match:

@@ -38,7 +38,7 @@ class FakeMoonraker:
         return self.scan
 
     def rotary_limits(self):
-        return {"a_speed":60.,"a_accel":1200.}
+        return {"a_speed":60.,"a_accel":1200.,"print_accel_override":True}
 
     def upload(self, filename, gcode):
         self.uploaded.append((filename,gcode))
@@ -71,6 +71,17 @@ def test_rotary_acceleration_is_bounded_and_carried_into_print_start():
     output = executable_gcode(text,model,210,0,10,800)
     assert "CYL_PRINT_BEGIN Z=" in output
     assert "A_ACCEL=800.000000" in output.splitlines()[1]
+
+
+def test_old_loaded_scanner_keeps_slicer_compatible_without_accel_override():
+    job = job_from_dict(json.loads((EXAMPLES/"grid.cylpath.json").read_text()))
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    _,_,process = print_options(job,limits,{},default_a_speed=60,
+                                a_accel_supported=False)
+    assert process.a_accel is None
+    with pytest.raises(ValueError,match="updated Klipper scanner module to be loaded"):
+        print_options(job,limits,{"a_accel":400},default_a_speed=60,
+                      a_accel_supported=False)
 
 
 def test_preview_and_upload_with_latest_scan(tmp_path):

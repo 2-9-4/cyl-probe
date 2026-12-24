@@ -139,7 +139,12 @@ percentage points. A per-job rotary acceleration control defaults to the
 registered A limit, rejects larger values, and is restored by
 `CYL_PRINT_END` after queued motion completes.
 
-Offline checks passed 77 tests with the socket-binding preview-server test
+The slicer checks a scanner capability flag before exposing or emitting the
+per-job acceleration override. If the web app is updated while the loaded
+Klipper module is still old, the setting stays hidden and job output uses the
+registered limit instead of sending an unsupported parameter.
+
+Offline checks passed 78 tests with the socket-binding preview-server test
 excluded by this workspace's sandbox. The synthetic example grid compiled to
 271 deposition moves (406 total records); this is a geometry/compiler check,
 not a timing result for either supplied large job. The local environment
