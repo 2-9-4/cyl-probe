@@ -1,10 +1,13 @@
 # Offline rotary grid toolpaths — diagnostic only
 
-This first compiler supports repeated radial layers of stroke grids,
-not arbitrary 3D slicing. The LineStudio Rotary Toolpath Output node
-exports the machine-independent cylpath-v1 contract. Each shell is a
-separate job. No support generation, thick solids, variable extrusion
-width, intersection compensation or arbitrary curved toolpaths.
+This compiler supports repeated radial layers of stroke grids, not
+arbitrary 3D slicing. The LineStudio Rotary Toolpath Output node exports
+the machine-independent cylpath-v1 contract. Each shell is a separate job.
+Optional layer metadata can alternate theta loops with axial strokes, or
+alternate theta-only layers with full-grid layers. Optional anchor-ring
+bands add overlapping circumferential strokes at both axial ends on every
+layer. No arbitrary filled solids, variable extrusion width, intersection
+compensation or arbitrary curved toolpaths are generated.
 
 ## Reproduce offline
 
@@ -102,14 +105,20 @@ positions keep the configured full clearance. The preview reports Z
 travel, lift count and greatest lift, and the Klipper estimate splits
 planned time by motion type.
 
-**Alternate theta wraps and axial strokes by layer** treats the cylpath as
-shape guidance and separates constant-S angular paths from constant-angle
-axial paths. Odd numbered layers print the theta wraps; even numbered layers
-print the axial strokes, repeating for the selected layer count. Diagonal or
-slightly varying guide paths are classified by their normalized S and angle
-span, so small export rounding drift does not make every path repeat on every
-layer. Leave the option off to repeat every path on every layer as before.
-Layer numbers in generated output start at 1.
+**Layer patterns** are stored in the cylpath file. `alternate_theta_axial`
+prints theta wraps on odd numbered layers and axial strokes on even numbered
+layers. `alternate_theta_full` prints theta wraps on odd numbered layers
+and the complete guide grid on even numbered layers. Both start with theta
+rings on layer 1. Paths are classified by their normalized S and angle spans,
+so small export rounding drift does not make every path repeat on every
+layer. The existing **Alternate theta wraps and axial strokes by layer**
+checkbox still selects `alternate_theta_axial` for older files.
+
+A positive `anchor_ring_width_mm` creates overlapping full-theta ring paths
+inside bands of that axial width at both ends of the design. These bands are
+added to every layer regardless of its selected grid orientation. Ring center
+spacing is 80% of bead width to overlap neighboring passes; use zero to
+disable the bands. The two bands must not overlap each other.
 
 **No Z hop for travels under (mm)** defaults to 8 mm of modeled surface
 distance between consecutive strokes. Shorter travels retract and reposition
@@ -149,7 +158,8 @@ remote browser access.
 
 A JSON object with `schema: "cylpath-v1"`, `surface` (s_start_mm,
 s_end_mm, radius_start_mm, radius_end_mm), `print` (layers,
-layer_height_mm, bead_width_mm, print_speed_mm_s), and `paths`: arrays
+layer_height_mm, bead_width_mm, print_speed_mm_s, with optional
+layer_pattern and anchor_ring_width_mm), and `paths`: arrays
 of ordered [S mm, material azimuth degrees] points. S is axial distance
 from the nominal large face, not the transition. Azimuth zero follows
 Model.point; positive phase requires positive A to bring it to the
