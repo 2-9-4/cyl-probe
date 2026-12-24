@@ -60,8 +60,8 @@ PAGE = """<!doctype html>
           </div>
           <details>
             <summary>Advanced rotary settings</summary>
-            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 1"></label>
-            <p>Leave blank to use 1°/s. Klipper slows down where consecutive moves need different ratios of rotation to linear travel. This setting limits the rotary velocity change it allows at that boundary.</p>
+            <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 5"></label>
+            <p>Leave blank to use 5°/s. Klipper slows down where consecutive moves need different ratios of rotation to linear travel. This setting limits the rotary velocity change it allows at that boundary.</p>
           </details>
         </fieldset>
         <fieldset>
@@ -265,7 +265,7 @@ el("uploadPrint").addEventListener("click", async () => {
     const corner = el("compile").elements.namedItem("a_junction_speed").value;
     const data = await request(selectedJob + "/upload-print", {method: "POST",
       body: JSON.stringify({hotend: Number(el("hotend").value), bed: Number(el("bed").value),
-                            junction: corner === "" ? 1 : Number(corner)})});
+                            junction: corner === "" ? 5 : Number(corner)})});
     if (job === selectedJob) el("status").textContent = "Uploaded " + data.path;
   } catch (err) {
     if (job === selectedJob) el("status").textContent = err.message;

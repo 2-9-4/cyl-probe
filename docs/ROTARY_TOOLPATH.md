@@ -71,8 +71,8 @@ printer**. Upload stores the fully commented output in Moonraker under
 `cyl-probe-dry-runs/`. The service does not submit a print command.
 
 The speed fields apply to this preview job. Blank fields use the file's
-surface speed and layer count or the server's diagnostic XY, Z and A
-speed defaults. A first-layer speed overrides the general surface speed
+surface speed and layer count or the server's diagnostic XY/Z defaults and
+the currently configured Klipper rotary speed for A-only travel. A first-layer speed overrides the general surface speed
 for layer one. Flow percentage scales deposition E without changing
 retraction or prime. The optional volumetric cap reduces deposition
 feed where the modeled material flow would exceed it. First and later
@@ -84,7 +84,9 @@ Feed-only time is calculated from emitted F values and their XYZ, A or
 E distances. The page breaks it down into deposition, Z, XY and rotary
 travel, and retract/prime. **Estimate with Klipper** runs offline lookahead
 with the installed planner and current reported machine limits. That
-estimate includes modeled acceleration, junctions and speed caps. Both
+estimate includes modeled acceleration, junctions and speed caps. The default
+A junction speed is 5°/s; raise it only after reviewing the native Klipper
+estimate. Both
 estimates exclude heating and setup, and neither includes physical gap,
 flow or cooling validation.
 

@@ -44,6 +44,11 @@ class Moonraker:
         status = self.request("/printer/objects/query?cyl_probe_scan=completed_scan")["status"]
         return status.get("cyl_probe_scan", {}).get("completed_scan")
 
+    def rotary_limits(self):
+        status = self.request(
+            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel")["status"]
+        return status["cyl_probe_scan"]
+
     def planner_settings(self):
         status = self.request(
             "/printer/objects/query?configfile=settings&toolhead=axis_minimum,axis_maximum,"
@@ -155,7 +160,9 @@ class PreviewServer(ThreadingHTTPServer):
                 raise ValueError(note)
             model = model_from_profile(profile)
             job = job_from_dict(json.loads(body))
-            job,limits,process = print_options(job,self.limits,options)
+            rotary = self.profiles.moonraker.rotary_limits()
+            job,limits,process = print_options(
+                job,self.limits,options,default_a_speed=rotary["a_speed"])
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
@@ -180,7 +187,7 @@ class PreviewServer(ThreadingHTTPServer):
         finally:
             self.compile_slot.release()
 
-    def estimate(self, gcode, expected_profile, corner=None):
+    def estimate(self, gcode, expected_profile, corner=5.):
         if self.klipper_tree is None:
             raise ValueError("This server has no Klipper checkout for planner estimates")
         if not self.compile_slot.acquire(blocking=False):
@@ -192,9 +199,8 @@ class PreviewServer(ThreadingHTTPServer):
             if fingerprint(model) != expected_profile:
                 raise ValueError("The active profile changed. Compile the cylinder path again.")
             settings = self.profiles.moonraker.planner_settings()
-            if corner is not None:
-                settings["rotary"]["instantaneous_corner_velocity"] = number(
-                    corner,"A junction speed",0,100)
+            settings["rotary"]["instantaneous_corner_velocity"] = number(
+                5. if corner is None else corner,"A junction speed",0,100)
             # Klipper imports install signal handlers. Keep them in a dedicated
             # main-thread process and out of the threaded HTTP server.
             with tempfile.TemporaryDirectory(prefix="cyl-audit-") as directory:
@@ -217,7 +223,7 @@ class PreviewServer(ThreadingHTTPServer):
             self.compile_slot.release()
 
 
-def print_options(job, limits, options):
+def print_options(job, limits, options, *, default_a_speed=None):
     if options is None:
         options = {}
     if not isinstance(options,dict):
@@ -237,7 +243,9 @@ def print_options(job, limits, options):
                   speed=value("surface_speed",.1,300,job.speed))
     limits = replace(limits,xyz_speed=value("xy_speed",.1,600,limits.xyz_speed),
                      z_speed=value("z_speed",.1,30,limits.z_speed),
-                     a_speed=value("a_speed",.1,600,limits.a_speed))
+                     a_speed=value(
+                         "a_speed",.1,600,
+                         default_a_speed if default_a_speed is not None else limits.a_speed))
     first_fan = value("first_layer_fan",0,100)
     optimize_order = options.get("optimize_order",False)
     if type(optimize_order) is not bool:
@@ -318,8 +326,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/profile":
             result = profile_summary(*self.server.profiles.current())
             limits = self.server.limits
+            rotary = self.server.profiles.moonraker.rotary_limits()
             result["defaults"] = {"xy_speed":limits.xyz_speed,"z_speed":limits.z_speed,
-                                  "a_speed":limits.a_speed}
+                                  "a_speed":rotary["a_speed"]}
             return self.send_json(200,result)
         match = re.fullmatch(r"/jobs/([a-f0-9]{32})/(preview|download)",self.path)
         if match:
@@ -352,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Estimate settings too large")
                 options = json.loads(self.rfile.read(length) or b"{}")
                 return self.send_json(200,self.server.estimate(
-                    gcode,expected_profile,options.get("a_junction_speed")))
+                    gcode,expected_profile,options.get("a_junction_speed",5)))
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/upload-print",self.path)
             if match:
                 length = int(self.headers.get("Content-Length","0"))
@@ -368,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
                                 settings["extruder"]["max_temp"])
                 bed = number(options.get("bed",0),"Bed temperature",0,
                              settings["bed"].get("max_temp",0))
-                junction = number(options.get("junction",1),"A junction speed",0,100)
+                junction = number(options.get("junction",5),"A junction speed",0,100)
                 report = server.estimate(gcode,expected_profile,junction)
                 if report["stock_rejections"]:
                     raise ValueError("Klipper rejected moves in this job. Review the estimate.")
