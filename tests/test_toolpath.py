@@ -8,7 +8,7 @@ from cyl_probe.geometry import Model, COLLAR
 from cyl_probe.fixtures import synthetic
 from cyl_probe.toolpath import (
     Crown, Process, job_from_dict, model_from_profile, limits_from_dict,
-    compile_job, check_design, fit_design_placement,
+    compile_job, check_design, fit_design_placement, layer_selection,
 )
 from cyl_probe.toolpath_preview import parse_gcode, preview_data, render_html
 from cyl_probe.travel import MandrelSweep
@@ -36,6 +36,32 @@ def compiled(doc=None, model=None, limits=None):
     model = model or concentric()
     return compile_job(job_from_dict(doc or document()),model,
                        limits_from_dict(limits or example_limits())),model
+
+
+@pytest.mark.parametrize("first,other,expected", [
+    ("both", "both", ["both", "both", "both", "both"]),
+    ("theta_rings", "both", ["theta_rings", "both", "both", "both"]),
+    ("axial_lines", "both", ["axial_lines", "both", "both", "both"]),
+    ("both", "alternate", ["both", "theta_rings", "axial_lines", "theta_rings"]),
+    ("theta_rings", "alternate", ["theta_rings", "axial_lines", "theta_rings", "axial_lines"]),
+    ("axial_lines", "alternate", ["axial_lines", "theta_rings", "axial_lines", "theta_rings"]),
+])
+def test_layer_selections(first, other, expected):
+    doc = document()
+    doc["print"].update(first_layer=first, other_layers=other)
+    job = job_from_dict(doc)
+    assert [layer_selection(i, job.first_layer, job.other_layers)
+            for i in range(1, 5)] == expected
+
+
+def test_layer_settings_reject_invalid_or_mixed_patterns():
+    doc = document()
+    doc["print"].update(first_layer="theta_rings", other_layers="invalid")
+    with pytest.raises(ValueError, match="other layers"):
+        job_from_dict(doc)
+    doc["print"].update(other_layers="both", layer_pattern="all")
+    with pytest.raises(ValueError, match="legacy"):
+        job_from_dict(doc)
 
 
 @pytest.mark.parametrize("direction",[1,-1])

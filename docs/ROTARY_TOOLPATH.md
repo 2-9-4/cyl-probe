@@ -3,8 +3,8 @@
 This compiler supports repeated radial layers of stroke grids, not
 arbitrary 3D slicing. The LineStudio Rotary Toolpath Output node exports
 the machine-independent cylpath-v1 contract. Each shell is a separate job.
-Optional layer metadata can alternate theta loops with axial strokes, or
-alternate theta-only layers with full-grid layers. Optional anchor-ring
+Layer settings select the first layer and the remaining layers independently.
+Optional anchor-ring
 bands add overlapping circumferential strokes at both axial ends on every
 layer. No arbitrary filled solids, variable extrusion width, intersection
 compensation or arbitrary curved toolpaths are generated.
@@ -137,14 +137,15 @@ positions keep the configured full clearance. The preview reports Z
 travel, lift count and greatest lift, and the Klipper estimate splits
 planned time by motion type.
 
-**Layer patterns** are stored in the cylpath file. `alternate_theta_axial`
-prints theta wraps on odd numbered layers and axial strokes on even numbered
-layers. `alternate_theta_full` prints theta wraps on odd numbered layers
-and the complete guide grid on even numbered layers. Both start with theta
-rings on layer 1. Paths are classified by their normalized S and angle spans,
-so small export rounding drift does not make every path repeat on every
-layer. The existing **Alternate theta wraps and axial strokes by layer**
-checkbox still selects `alternate_theta_axial` for older files.
+**First layer** selects `both`, `theta_rings`, or `axial_lines`.
+**Other layers** selects `both` or `alternate`. With alternation, a
+theta-only first layer is followed by axial lines, and an axial-only first
+layer is followed by theta rings. If the first layer has both, layer 2
+starts with theta rings. Paths are classified by normalized S and angle
+spans. Older `layer_pattern` jobs retain their original behavior. The
+legacy checkbox can still select theta/axial alternation for those jobs.
+Explicit first-layer and other-layer settings take precedence over the
+checkbox.
 
 A positive `anchor_ring_width_mm` creates overlapping full-theta ring paths
 inside bands of that axial width at both ends of the design. These bands are
@@ -206,8 +207,8 @@ router. A web code/unit update only requires restarting
 
 A JSON object with `schema: "cylpath-v1"`, `surface` (s_start_mm,
 s_end_mm, radius_start_mm, radius_end_mm), `print` (layers,
-layer_height_mm, bead_width_mm, print_speed_mm_s, with optional
-layer_pattern and anchor_ring_width_mm), and `paths`: arrays
+layer_height_mm, bead_width_mm, print_speed_mm_s, first_layer, other_layers,
+and optional anchor_ring_width_mm), and `paths`: arrays
 of ordered [S mm, material azimuth degrees] points. S is axial distance
 from the nominal large face, not the transition. Azimuth zero follows
 Model.point; positive phase requires positive A to bring it to the

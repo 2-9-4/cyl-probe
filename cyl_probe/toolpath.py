@@ -45,6 +45,8 @@ class Job:
     paths: tuple
     layer_pattern: str = "all"
     anchor_ring_width: float = 0.0
+    first_layer: str | None = None
+    other_layers: str | None = None
 
 
 def job_from_dict(doc):
@@ -60,6 +62,15 @@ def job_from_dict(doc):
         raise ValueError("layers must be integral")
     height = number(p["layer_height_mm"], "height", .05, 1)
     width = number(p["bead_width_mm"], "width", height, 3)
+    has_layer_settings = "first_layer" in p or "other_layers" in p
+    if has_layer_settings and "layer_pattern" in p:
+        raise ValueError("use first_layer and other_layers or the legacy layer_pattern")
+    first_layer = p.get("first_layer", "both") if has_layer_settings else None
+    other_layers = p.get("other_layers", "both") if has_layer_settings else None
+    if has_layer_settings and first_layer not in ("both", "theta_rings", "axial_lines"):
+        raise ValueError("unsupported first layer")
+    if has_layer_settings and other_layers not in ("alternate", "both"):
+        raise ValueError("unsupported other layers")
     layer_pattern = p.get("layer_pattern", "all")
     if layer_pattern not in ("all", "alternate_theta_axial", "alternate_theta_full"):
         raise ValueError("unsupported layer pattern")
@@ -91,7 +102,19 @@ def job_from_dict(doc):
     return Job(start, end, number(s["radius_start_mm"], "start radius", .1),
                number(s["radius_end_mm"], "end radius", .1), int(layers), height, width,
                number(p["print_speed_mm_s"], "surface speed", .1, 100), tuple(cleaned),
-               layer_pattern, anchor_ring_width)
+               layer_pattern, anchor_ring_width, first_layer, other_layers)
+
+
+def layer_selection(layer, first_layer, other_layers):
+    """Select the guide paths for a one-based layer number."""
+    if layer == 1:
+        return first_layer
+    if other_layers == "both":
+        return "both"
+    if first_layer == "theta_rings":
+        return "axial_lines" if layer % 2 == 0 else "theta_rings"
+    # A first layer with both orientations starts the alternation with theta.
+    return "theta_rings" if layer % 2 == 0 else "axial_lines"
 
 
 def model_from_profile(profile):
@@ -631,20 +654,26 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             lines.append(f";DRY M106 S{pwm} ; layer={layer}")
         nozzle_h = layer*job.height
         bead_h = (layer-.5)*job.height
-        pattern = ("alternate_theta_axial" if process.alternate_path_orientation
-                   else job.layer_pattern)
         layer_paths = job.paths
-        if pattern == "alternate_theta_axial":
-            orientation = "theta" if layer % 2 else "axial"
-            selected = [path for path,kind in classified if kind == orientation]
-            if not selected:
-                raise ValueError(f"alternate layer {layer} has no {orientation} paths")
-            layer_paths = tuple(selected)
-        elif pattern == "alternate_theta_full" and layer % 2:
-            selected = [path for path,kind in classified if kind == "theta"]
-            if not selected:
-                raise ValueError(f"alternate layer {layer} has no theta paths")
-            layer_paths = tuple(selected)
+        if job.first_layer is not None:
+            selection = layer_selection(layer, job.first_layer, job.other_layers)
+            if selection != "both":
+                orientation = "theta" if selection == "theta_rings" else "axial"
+                layer_paths = tuple(path for path, kind in classified if kind == orientation)
+                if not layer_paths:
+                    raise ValueError(f"layer {layer} has no {orientation} paths")
+        else:
+            pattern = ("alternate_theta_axial" if process.alternate_path_orientation
+                       else job.layer_pattern)
+            if pattern == "alternate_theta_axial":
+                orientation = "theta" if layer % 2 else "axial"
+                layer_paths = tuple(path for path, kind in classified if kind == orientation)
+                if not layer_paths:
+                    raise ValueError(f"alternate layer {layer} has no {orientation} paths")
+            elif pattern == "alternate_theta_full" and layer % 2:
+                layer_paths = tuple(path for path, kind in classified if kind == "theta")
+                if not layer_paths:
+                    raise ValueError(f"alternate layer {layer} has no theta paths")
         anchor_paths = (
             make_anchor_band(job.start, job.start + job.anchor_ring_width,
                              anchor_overtravel if layer == 1 else 0.0)
