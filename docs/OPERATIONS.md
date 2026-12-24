@@ -66,13 +66,17 @@ preview, or planner audit as physical collision or first-layer qualification.
 
 Current slicer behavior includes:
 
-- Blank non-extruding A travel speed follows the current scanner rotary speed
-  reported by Klipper. Blank A junction speed is 10 degrees/second; both are
-  per-job slicer settings and do not alter machine limits.
+- The page starts with the supplied `a_tool` dry-run settings: 80 mm/s surface
+  and first-layer speeds, 80 mm/s XY, 30 mm/s Z, 600 degrees/second A and A
+  travel, 0.98 flow, 1 degree of first-layer anchor overtravel, and optimized
+  stroke order. Layer count, layer height, bead width, and cuff width still
+  come from the selected file. Cuff anchoring defaults to one bead width.
+- A junction speed stays blank for the 10 degrees/second default. Rotary
+  acceleration remains bounded by the currently registered Klipper limit.
 - Z offset translates every generated machine Z coordinate, including the
   staging clearance. A positive offset raises the planned path.
 - Complete first-layer theta paths, including optional anchor rings, can
-  overtravel by 15 degrees (375 degrees total) by default. Later-layer rings
+  overtravel by 1 degree (361 degrees total) by default. Later-layer rings
   stay at 360 degrees, and the configured retract is used between first-layer
   theta lines.
 - Travels under 8 mm modeled surface distance skip the Z clearance hop by

@@ -49,13 +49,13 @@ PAGE = """<!doctype html>
         <fieldset>
           <legend>Speed and layers</legend>
           <div class="settings">
-            <label>Surface speed (mm/s)<input name="surface_speed" type="number" min="0.1" max="300" step="any" placeholder="From file"></label>
-            <label>First layer (mm/s)<input name="first_layer_speed" type="number" min="0.1" max="300" step="any" placeholder="Surface speed"></label>
-            <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
-            <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" placeholder="Profile limit"></label>
-            <label>Deposition rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" placeholder="Profile limit"></label>
+            <label>Surface speed (mm/s)<input name="surface_speed" type="number" min="0.1" max="300" step="any" value="80"></label>
+            <label>First layer (mm/s)<input name="first_layer_speed" type="number" min="0.1" max="300" step="any" value="80"></label>
+            <label>XY speed (mm/s)<input name="xy_speed" type="number" min="0.1" max="600" step="any" value="80"></label>
+            <label>Z speed (mm/s)<input name="z_speed" type="number" min="0.1" max="30" step="any" value="30"></label>
+            <label>Deposition rotary speed (°/s)<input name="a_speed" type="number" min="0.1" max="600" step="any" value="600"></label>
             <label id="aAccelControl">Rotary acceleration (°/s²)<input name="a_accel" type="number" min="0.1" max="100000" step="any" placeholder="Registered Klipper limit"></label>
-            <label>Non-extruding A travel speed (°/s)<input name="a_travel_speed" type="number" min="0.1" max="600" step="any" placeholder="Deposition rotary speed"></label>
+            <label>Non-extruding A travel speed (°/s)<input name="a_travel_speed" type="number" min="0.1" max="600" step="any" value="600"></label>
             <label>Z offset from cylinder (mm)<input name="z_offset" type="number" min="-10" max="10" step="any" value="0"></label>
             <label>Layers<input name="layers" type="number" min="1" max="32" step="1" placeholder="From file"></label>
             <label>Layer height (mm)<input name="layer_height" type="number" min="0.05" max="1" step="any" placeholder="From file"></label>
@@ -64,7 +64,7 @@ PAGE = """<!doctype html>
           <details>
             <summary>Advanced rotary settings</summary>
             <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 10"></label>
-            <label>First-layer anchor overtravel (°)<input name="anchor_overtravel_deg" type="number" min="0" max="90" step="any" value="15"></label>
+            <label>First-layer anchor overtravel (°)<input name="anchor_overtravel_deg" type="number" min="0" max="90" step="any" value="1"></label>
             <label>Cuff anchoring distance (mm)<input name="cuff_anchor_distance_mm" type="number" min="0" max="230" step="any" placeholder="One bead width"></label>
             <p>Leave the A junction speed blank for 10°/s. A larger value allows faster transitions into and out of pure A moves. This setting is checked with Klipper's offline estimate.</p>
             <p>Rotary acceleration defaults to the registered Klipper A limit. A lower value is applied only for this rotary print and restored at the end; values above the registered limit are rejected.</p>
@@ -74,7 +74,7 @@ PAGE = """<!doctype html>
         <fieldset>
           <legend>Flow and part cooling</legend>
           <div class="settings">
-            <label>Filament flow ratio<input name="flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Uses flow % if blank"></label>
+            <label>Filament flow ratio<input name="flow_ratio" type="number" min="0.01" max="2" step="any" value="0.98"></label>
             <label>Flow (%)<input name="flow_percent" type="number" min="1" max="200" step="any" placeholder="100"></label>
             <label>Max volumetric flow (mm³/s)<input name="max_flow" type="number" min="0.01" max="100" step="any" placeholder="No cap"></label>
             <label>First-layer fan (%)<input name="first_layer_fan" type="number" min="0" max="100" step="any" placeholder="Later-layer fan"></label>
@@ -84,7 +84,7 @@ PAGE = """<!doctype html>
         <fieldset>
           <legend>Travel between strokes</legend>
           <div class="settings">
-            <label class="check"><input name="optimize_order" type="checkbox"> Optimize stroke order and ring seams</label>
+            <label class="check"><input name="optimize_order" type="checkbox" checked> Optimize stroke order and ring seams</label>
             <label class="check"><input name="alternate_path_orientation" type="checkbox"> Alternate theta wraps and axial strokes (legacy files)</label>
             <label class="check"><input name="preserve_axial_position" type="checkbox"> Keep the file's axial position</label>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
@@ -236,7 +236,9 @@ el("estimate").addEventListener("click", async () => {
     if (job !== selectedJob) return;
     if (data.lookahead_seconds === null) {
       const failures = Object.entries(data.stock_rejections).map(([name, count]) => `${name} (${count})`);
-      el("audit").textContent = "Klipper model rejected moves · " + failures.join(", ");
+      const first = Object.values(data.first_rejections || {})[0];
+      const firstText = first ? ` · first: record ${first.record}, layer ${first.layer}, XYZA ${first.xyza.map(x => Number(x).toFixed(3)).join(" ")} · ${first.detail}` : "";
+      el("audit").textContent = "Klipper model rejected moves · " + failures.join(", ") + firstText;
     } else {
       const allowance = data.above_cross_section_allowed_by_small_extrusion;
       const p = data.lookahead_phases_seconds;

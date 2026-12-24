@@ -224,3 +224,26 @@ fixture installed, cold probing enabled, fixture G28 allowed, A speed
 temperatures were 21.48°C and 22.57°C. No homing or motion command was issued
 after restart. A is unregistered and XYZ are unhomed, so the next start must
 be operator controlled.
+
+## Reference slicer defaults and planner rejection (2026-12-24)
+
+The supplied `a_tool.cylpath.json` records four 0.2 mm layers, 0.44 mm bead
+width, 5 mm cuff bands, 20 mm/s source speed, axial first-layer paths, and
+alternating later layers. Its matching dry G-code emits an effective 80 mm/s
+surface speed on all layers and approximately 0.98 flow. Its travel feeds are
+80 mm/s XY, 30 mm/s Z, and 600°/s A-only; first-layer cuff rings extend 1° past
+one turn. Clipped axial strokes enter the cuff bands by one bead width. The
+source path order in the emitted file indicates stroke optimization was on.
+The slicer page now starts with those recovered values while retaining file
+metadata for layer count and geometry, the one-bead cuff overlap, the 10°/s A
+junction default, and the registered acceleration limit.
+
+The offline Klipper estimate rejects 238 moves in this supplied dry G-code
+with `Move exceeds maximum extrusion`. These are near-pure rotary deposition
+segments: their material-surface distance is much longer than their XYZ
+displacement, so the stock cross-section guard evaluates extrusion against
+the small XYZ distance. The page now reports the first rejected record and
+its planner detail. No extrusion limit or Klipper code was changed to clear
+the rejection, and printable upload remains blocked until a rotary-aware
+planner check can use material-surface distance while preserving ordinary
+extrusion checks. This was an offline audit only; no printer motion occurred.

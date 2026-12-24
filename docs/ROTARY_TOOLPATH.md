@@ -75,10 +75,17 @@ the path and select **Download G-code** or **Upload dry-run G-code to
 printer**. Upload stores the fully commented output in Moonraker under
 `cyl-probe-dry-runs/`. The service does not submit a print command.
 
-The speed fields apply to this preview job. Blank fields use the file's
-surface speed and layer count or the server's diagnostic XY/Z defaults and
-the currently configured Klipper rotary speed for A-only travel. A first-layer speed overrides the general surface speed
-for layer one. Flow percentage scales deposition E without changing
+The page starts with the settings recovered from the supplied `a_tool`
+dry-run: 80 mm/s surface and first-layer speeds, 80 mm/s XY, 30 mm/s Z,
+600°/s rotary and A-only travel limits, 0.98 flow, 1° first-layer ring
+overtravel, and optimized stroke order. The source cylinder-path file records
+20 mm/s, but its emitted moves measure 80 mm/s on all four layers. Layer count,
+layer height, bead width, and anchor-ring width still come from the selected
+file. Cuff anchoring distance remains one bead width when blank (0.44 mm for
+that file); acceleration remains bounded by the registered Klipper limit.
+
+The speed fields apply to this preview job. A blank first-layer speed inherits
+the surface speed. Flow percentage scales deposition E without changing
 retraction or prime. The optional volumetric cap reduces deposition
 feed where the modeled material flow would exceed it. First and later
 fan settings emit commented layer fan commands and a final fan-off
@@ -122,6 +129,13 @@ target and its coefficient of variation, including acceleration, cruise and
 deceleration phases. Use these measurements to compare surface speed and
 rotary acceleration choices before producing printable G-code. They do not
 model pressure advance, melt response or actual motor behavior.
+When Klipper rejects moves, the page also shows the first rejected record,
+layer, XYZA position and planner detail. The supplied job still hits the stock
+maximum-extrusion check on near-pure rotary deposition segments: Klipper sees
+their small XYZ displacement while the material-surface segment is much
+longer. The speed and flow defaults do not clear that rejection, so printable
+upload remains blocked until the planner can evaluate rotary surface distance
+without weakening ordinary extrusion checks.
 
 **Optimize stroke order and ring seams** chooses nearby endpoints using XY, A and
 Z travel time. The final direction choice uses the full XYZ/A reposition cost,
@@ -160,9 +174,9 @@ can enter each band, measured inward from the band's inner edge. The web
 setting defaults to one bead width when cuffs are present and must not exceed
 the ring-band width. Other source paths, including theta loops, stop half a
 bead width before the inner cuff edges; theta loops fully inside a cuff are
-removed. First-layer theta paths, including anchor rings, extend 15° past one full turn
-by default (375° total); set the overtravel field
-to zero for 360°. Later-layer rings remain 360°. The compiler applies the
+removed. First-layer theta paths, including anchor rings, extend 1° past one
+full turn by default (361° total); set the overtravel field to zero for 360°.
+Later-layer rings remain 360°. The compiler applies the
 configured retract before repositioning between first-layer theta lines,
 including when nearby-path optimization is enabled.
 
