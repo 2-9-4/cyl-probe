@@ -61,8 +61,9 @@ angles in the limits JSON. The console `CYL_FIT` report is for inspection.
 
 ## Pi-hosted preview
 
-The preview service runs on port 8086 and accepts private-LAN IP addresses.
-Open `http://<printer-LAN-IP>:8086` from a device on the same trusted network.
+The preview service runs on port 8086 and accepts private-LAN IP addresses
+and the printer's `.local` hostname. Open `http://<printer-LAN-IP>:8086` or
+`http://<printer-hostname>.local:8086` from a device on the same trusted network.
 The deployment binds to all interfaces and has no login; use a trusted LAN
 and do not forward this port from the router. For local development, the
 server defaults to loopback unless started with `--host 0.0.0.0`.

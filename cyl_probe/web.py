@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -150,6 +151,10 @@ class PreviewServer(ThreadingHTTPServer):
         self.compile_slot = threading.Lock()
         self.jobs_lock = threading.Lock()
         self.jobs = OrderedDict()
+        self.local_hostnames = {
+            socket.gethostname().lower(),
+            socket.gethostname().lower()+".local",
+        }
         super().__init__((host,port),Handler)
 
     def compile(self, name, body, options=None):
@@ -315,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             port = urlsplit("//"+self.headers.get("Host","")).port
             if port != self.server.server_port:
                 return False
-            if host == "localhost":
+            if host in self.server.local_hostnames or host == "localhost":
                 return True
             address = ipaddress.ip_address(host)
             return address.is_loopback or address.is_private
