@@ -110,9 +110,16 @@ def test_first_layer_theta_overtravel_is_layer_scoped_and_retracts_between_lines
     unextended = parse_gcode(compile_job(
         job,model,limits,
         process=Process(optimize_order=True,first_layer_anchor_overtravel=0)),model)
-    first_layer_turn = sum(unextended[i].axes[3]-unextended[i-1].axes[3]
-                           for i,record in enumerate(unextended)
-                           if record.kind=="print" and record.layer==1)
+    unextended_sequences=[]; start=None
+    for index,record in enumerate(unextended):
+        if record.kind=="print":
+            if start is None: start=index
+        elif start is not None:
+            unextended_sequences.append((start,index-1)); start=None
+    if start is not None: unextended_sequences.append((start,len(unextended)-1))
+    first_layer_turn = sum(abs(unextended[end].axes[3]-unextended[begin-1].axes[3])
+                           for begin,end in unextended_sequences
+                           if unextended[begin].layer==1)
     assert first_layer_turn == pytest.approx(720)
     assert any(record.kind=="retract" and record.layer==1 for record in unextended)
 
@@ -144,6 +151,29 @@ def test_a_travel_speed_override_only_changes_a_travel_feed():
                        and record.axes[3] != records[index-1].axes[3]]
     assert angular_travels
     assert all(record.feed==pytest.approx(500*60) for record in angular_travels)
+
+
+def test_optimized_axial_stroke_reversal_accounts_for_xyz_travel():
+    job = job_from_dict(document([[[20,0],[200,0]],[[20,0],[200,10]]],1))
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    records = parse_gcode(compile_job(job,model,limits,
+                                      process=Process(optimize_order=True)),model)
+    strokes=[]; current=None
+    for index,record in enumerate(records):
+        if record.kind=="print":
+            if current is None:
+                current=[records[index-1].axes,record.axes]
+            else:
+                current[1]=record.axes
+        elif current is not None:
+            strokes.append(current); current=None
+    if current is not None:
+        strokes.append(current)
+    assert len(strokes)==2
+    assert strokes[0][1][0]-strokes[0][0][0] == pytest.approx(180)
+    assert strokes[1][1][0]-strokes[1][0][0] == pytest.approx(-180)
+    assert strokes[1][0][0] == pytest.approx(strokes[0][1][0])
 
 
 def test_crown_and_inverse_concentric():

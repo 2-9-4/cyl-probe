@@ -60,14 +60,15 @@ class MandrelSweep:
         return min(global_z,max(start[2],end[2],upper)+margin)
 
 
-def approx_travel_cost(start, target, limits, sweep, margin):
+def approx_travel_cost(start, target, limits, sweep, margin, a_speed=None):
     da = abs((target[3]-start[3]+180.) % 360.-180.)
     xy = math.dist(start[:2],target[:2])
     if max(xy,da,abs(start[2]-target[2]))<1e-8:
         return 0.
     z = (sweep.travel_z(start,target,limits.safe_z,margin)
          if margin is not None else limits.safe_z)
-    return xy/limits.xyz_speed+da/limits.a_speed+(2*z-start[2]-target[2])/limits.z_speed
+    a_speed = limits.a_speed if a_speed is None else a_speed
+    return xy/limits.xyz_speed+da/a_speed+(2*z-start[2]-target[2])/limits.z_speed
 
 
 def ring_winding(path):
@@ -98,7 +99,7 @@ def shift_ring_seam(path, seam, turn):
     return tuple((station,angle) for angle in angles)
 
 
-def order_paths(paths, crown, nozzle_h, previous, limits, sweep, margin):
+def order_paths(paths, crown, nozzle_h, previous, limits, sweep, margin, a_speed=None):
     """Choose nearby stroke endpoints or a new seam on a full ring."""
     if len(paths)==1 and not ring_winding(paths[0]):
         return paths
@@ -153,7 +154,8 @@ def order_paths(paths, crown, nozzle_h, previous, limits, sweep, margin):
             if len(choices):
                 break
             k = min(2*k,len(live))
-        index = min(choices,key=lambda i: (approx_travel_cost(start,endpoints[i],limits,sweep,margin),i))
+        index = min(choices,key=lambda i: (
+            approx_travel_cost(start,endpoints[i],limits,sweep,margin,a_speed),i))
         path_id = path_ids[index]
         reverse,seam,turn,_ = options[index]
         path = paths[path_id]

@@ -422,10 +422,28 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             turns = min(k_high,max(k_low,nearest))
             start = start_a+360*turns
             end = end_a+360*turns
-            # Prefer the orientation with the shortest safe reposition. Keep
-            # the source direction on a tie, so normal jobs retain their
-            # winding until the declared range actually requires a reversal.
-            score = abs(start-reference)
+            # Keep the ordered orientation unless a fully scored reposition
+            # proves the opposite direction is shorter. Preserve the input
+            # direction on a tie.
+            selected = tuple(reversed(path)) if reverse else path
+            if process.optimize_order and prev is not None:
+                target = crown.point(*selected[0],nozzle_h)
+                target[3] = start
+                travel_distance = (surface_length(
+                    model,previous_material_end,selected[0],nozzle_h)
+                    if previous_material_end is not None else math.inf)
+                if travel_distance < process.no_hop_under_mm:
+                    clearance = float(prev[2])
+                elif process.travel_margin is not None:
+                    clearance = sweep.travel_z(
+                        prev,target,limits.safe_z,process.travel_margin)
+                else:
+                    clearance = limits.safe_z
+                score = (math.dist(prev[:2],target[:2])/limits.xyz_speed
+                         +abs(start-prev[3])/a_travel_speed
+                         +(abs(clearance-prev[2])+abs(clearance-target[2]))/limits.z_speed)
+            else:
+                score = abs(start-reference)
             candidates.append((score,reverse,turns))
         _,reverse,turns = min(candidates,key=lambda candidate:(candidate[0],candidate[1]))
         selected = tuple(reversed(path)) if reverse else path
@@ -501,7 +519,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         )
         if process.optimize_order:
             ordered = order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,
-                                  process.travel_margin)
+                                  process.travel_margin,a_travel_speed)
             paths = [(path,False) for path in ordered] + [
                 (path,True) for path in anchor_paths]
         else:
