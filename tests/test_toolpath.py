@@ -77,7 +77,8 @@ def test_local_mode_leaves_no_hop_between_exactly_joined_strokes():
 
 
 def test_first_layer_theta_overtravel_is_layer_scoped_and_retracts_between_lines():
-    doc = document([[[30,0],[30,360]],[[31,0],[31,360]]],2)
+    doc = document([[[30,0],[31,120],[31,240],[30,360]],
+                    [[32,0],[33,120],[33,240],[32,360]]],2)
     job = job_from_dict(doc)
     model = concentric()
     limits = limits_from_dict(example_limits())

@@ -448,14 +448,27 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             return path,False
         turn = path[-1][1]-path[0][1]
         if (not math.isclose(abs(turn),360.,rel_tol=0.,abs_tol=1e-7)
-                or max(point[0] for point in path)-min(point[0] for point in path)>1e-4
+                or abs(path[-1][0]-path[0][0])>1e-4
                 or any((b[1]-a[1])*turn < -1e-8
                        for a,b in zip(path,path[1:]))):
             return path,False
         if degrees <= 0:
             return path,True
-        end = path[-1]
-        return path[:-1]+((end[0],end[1]+math.copysign(degrees,turn)),),True
+        direction = math.copysign(1.,turn)
+        target_angle = path[0][1]+direction*degrees
+        prefix = []
+        for first,second in zip(path,path[1:]):
+            progress = direction*(second[1]-path[0][1])
+            if progress < degrees-1e-10:
+                prefix.append(second)
+                continue
+            fraction = (target_angle-first[1])/(second[1]-first[1])
+            prefix.append((first[0]+fraction*(second[0]-first[0]),target_angle))
+            break
+        if not prefix:
+            raise ValueError("could not extend first-layer theta loop")
+        repeated = tuple((s,a+turn) for s,a in prefix)
+        return path+repeated,True
 
     for layer in range(1, job.layers+1):
         surface_speed = ((process.first_layer_speed or job.speed)
