@@ -43,6 +43,8 @@ class Job:
     width: float
     speed: float
     paths: tuple
+    layer_pattern: str = "all"
+    anchor_ring_width: float = 0.0
 
 
 def job_from_dict(doc):
@@ -58,6 +60,12 @@ def job_from_dict(doc):
         raise ValueError("layers must be integral")
     height = number(p["layer_height_mm"], "height", .05, 1)
     width = number(p["bead_width_mm"], "width", height, 3)
+    layer_pattern = p.get("layer_pattern", "all")
+    if layer_pattern not in ("all", "alternate_theta_axial", "alternate_theta_full"):
+        raise ValueError("unsupported layer pattern")
+    anchor_ring_width = number(p.get("anchor_ring_width_mm", 0), "anchor ring width", 0)
+    if anchor_ring_width * 2 > end-start:
+        raise ValueError("anchor ring bands must not overlap")
     if not isinstance(paths, list) or not paths:
         raise ValueError("expected nonempty paths")
     cleaned, count = [], 0
@@ -82,7 +90,8 @@ def job_from_dict(doc):
         raise ValueError("all paths degenerate")
     return Job(start, end, number(s["radius_start_mm"], "start radius", .1),
                number(s["radius_end_mm"], "end radius", .1), int(layers), height, width,
-               number(p["print_speed_mm_s"], "surface speed", .1, 100), tuple(cleaned))
+               number(p["print_speed_mm_s"], "surface speed", .1, 100), tuple(cleaned),
+               layer_pattern, anchor_ring_width)
 
 
 def model_from_profile(profile):
@@ -364,6 +373,23 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         return "theta" if s_fraction <= a_fraction else "axial"
 
     classified = [(path,classify_path(path)) for path in job.paths]
+
+    def make_anchor_band(start, end):
+        if job.anchor_ring_width <= 0:
+            return ()
+        lo, hi = start, end
+        edge = min(job.width * .5, (hi-lo) * .5)
+        first, last = lo + edge, hi - edge
+        spacing = job.width * .8
+        count = max(1, math.ceil(max(0.0, last-first) / spacing) + 1)
+        stations = ([.5 * (first+last)] if count == 1 else
+                    [first + (last-first) * index/(count-1) for index in range(count)])
+        return tuple(((station, 0.0), (station, 360.0)) for station in stations)
+
+    anchor_paths = (
+        make_anchor_band(job.start, job.start + job.anchor_ring_width)
+        + make_anchor_band(job.end - job.anchor_ring_width, job.end)
+    )
     for layer in range(1, job.layers+1):
         surface_speed = ((process.first_layer_speed or job.speed)
                          if layer==1 else job.speed)
@@ -373,13 +399,22 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
             lines.append(f";DRY M106 S{pwm} ; layer={layer}")
         nozzle_h = layer*job.height
         bead_h = (layer-.5)*job.height
+        pattern = ("alternate_theta_axial" if process.alternate_path_orientation
+                   else job.layer_pattern)
         layer_paths = job.paths
-        if process.alternate_path_orientation:
+        if pattern == "alternate_theta_axial":
             orientation = "theta" if layer % 2 else "axial"
             selected = [path for path,kind in classified if kind == orientation]
             if not selected:
                 raise ValueError(f"alternate layer {layer} has no {orientation} paths")
             layer_paths = tuple(selected)
+        elif pattern == "alternate_theta_full" and layer % 2:
+            selected = [path for path,kind in classified if kind == "theta"]
+            if not selected:
+                raise ValueError(f"alternate layer {layer} has no theta paths")
+            layer_paths = tuple(selected)
+        if anchor_paths:
+            layer_paths = tuple(layer_paths) + anchor_paths
         paths = (order_paths(layer_paths,crown,nozzle_h,prev,limits,sweep,process.travel_margin)
                  if process.optimize_order else layer_paths)
         for path in paths:
