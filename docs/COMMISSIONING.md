@@ -164,3 +164,28 @@ will not be loaded until a later operator-controlled Klipper restart after
 printing. Actual planned rates for the large jobs, pressure advance,
 extrusion response, motion smoothness, first layer and physical clearance
 remain unverified.
+
+## Cuff order and axial stroke anchoring (2026-12-24)
+
+For jobs with `anchor_ring_width_mm`, the generated circumference passes at
+both ends now run before the other paths on each layer. Axial paths are clipped
+to the cuff bands. The slicer's **Cuff anchoring distance** caps how far a
+centerline may enter the cuff from its inner edge; the blank setting uses one
+bead width, and the value cannot exceed the cuff width. Clipping preserves
+existing endpoints when a source stroke does not reach the allowed overlap;
+it does not extend artwork paths.
+
+Synthetic regressions confirmed that both cuff bands precede body strokes on
+each layer and that a two-layer, two-cuff path with a 1 mm anchoring distance
+ends at the expected axial limits. The blank setting clips to one bead width.
+The offline suite passed 80 tests; the socket-binding preview-server test was
+excluded because the workspace sandbox blocks local listener binding.
+
+Commit `a397c67` was deployed to the Pi on 2026-12-24 by fast-forwarding
+`~/cyl-probe` and restarting only `cyl-probe-web.service`. The Pi checkout
+reports the full commit SHA, the service is active on port 8086, and its
+served page includes the new cuff distance control. The profile endpoint
+responded with the accepted 180-point scan. No Klipper restart, printer
+configuration edit, or G-code/motion command was sent as part of this
+deployment. The centerline overlap setting and cuff ordering have not
+been qualified for adhesion, clearance, or physical print quality.
