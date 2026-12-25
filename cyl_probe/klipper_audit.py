@@ -71,6 +71,7 @@ def native_planner(klipper_tree, settings):
         extra_axes=(extruder,rotary),
     )
     head._cyl_probe_surface_max_radius = a.get("surface_radius_max",60.)
+    head._cyl_probe_rotary_junctions = a.get("surface_junctions",True)
     install_surface_move_support(toolhead)
     def make_move(head,start,end,speed,surface_distance=None):
         if surface_distance is None:

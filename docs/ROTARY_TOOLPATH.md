@@ -77,7 +77,7 @@ printer**. Upload stores the fully commented output in Moonraker under
 
 The page starts with the settings recovered from the supplied `a_tool`
 dry-run: 80 mm/s surface and first-layer speeds, 80 mm/s XY, 30 mm/s Z,
-600°/s rotary and A-only travel limits, 0.98 flow, 1° first-layer ring
+600°/s rotary and A-only travel limits, 0.98 flow, zero first-layer ring
 overtravel, and optimized stroke order. The source cylinder-path file records
 20 mm/s, but its emitted moves measure 80 mm/s on all four layers. Layer count,
 layer height, bead width, and anchor-ring width still come from the selected
@@ -176,9 +176,14 @@ can enter each band, measured inward from the band's inner edge. The web
 setting defaults to one bead width when cuffs are present and must not exceed
 the ring-band width. Other source paths, including theta loops, stop half a
 bead width before the inner cuff edges; theta loops fully inside a cuff are
-removed. First-layer theta paths, including anchor rings, extend 1° past one
-full turn by default (361° total); set the overtravel field to zero for 360°.
-Later-layer rings remain 360°. The compiler applies the
+removed. First-layer theta paths, including anchor rings, make one full turn
+by default. The overtravel field adds deliberate first-layer overlap.
+Successive cuff passes and layers stagger their start angles where the A
+window allows it. The calibrated crown and rotary envelope can require more
+than one queued segment per turn. The Klipper extra's surface junction
+calculation uses the circumferential direction as well as the XYZ correction
+so lookahead can keep rotating through those segments.
+The compiler applies the
 configured retract before repositioning between first-layer theta lines,
 including when nearby-path optimization is enabled.
 

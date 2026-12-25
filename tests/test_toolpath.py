@@ -303,9 +303,8 @@ def test_multi_layer_ring_volume_and_winding():
         expected_r = model.radius(15)+layer*.2
         assert max(abs(r.axes[2]-75-expected_r) for r in records_print) < 1e-5
         rotation = sum(b.axes[3]-a.axes[3] for a,b in zip(records,records[1:]) if b.kind=="print" and b.layer==layer)
-        assert rotation == pytest.approx(375 if layer==1 else 360)
+        assert rotation == pytest.approx(360)
         expected = 2*math.pi*(model.radius(15)+(layer-.5)*.2)*bead_area/(math.pi*.875**2)
-        expected *= 375/360 if layer==1 else 1
         assert sum(r.extrusion for r in records_print) == pytest.approx(expected,abs=1e-4)
     for r in records:
         if r.kind=="travel" and r.axes[3]!=previous.axes[3]:
@@ -322,10 +321,21 @@ def test_straight_crown_ring_is_not_split_into_short_stop_start_moves():
     records = parse_gcode(text,model)
     printed = [record for record in records if record.kind=="print"]
     # The concentric crown has a linear A/E machine path, so geometry-based
-    # refinement can preserve the full overtravel contour as one G1 move.
+    # refinement can preserve the full contour as one G1 move.
     assert len(printed) == 1
     assert printed[0].surface_distance == pytest.approx(
-        2*math.pi*(model.radius(30-COLLAR)+.1)*375/360,rel=1e-8)
+        2*math.pi*(model.radius(30-COLLAR)+.1),rel=1e-8)
+
+
+def test_rotary_only_feed_uses_rounded_axes():
+    model = concentric()
+    model.p[6] = 2e-7
+    text,model = compiled(document([[[30,0],[30,90]]],layers=1),model)
+    records = parse_gcode(text,model)
+    start, finish = next((p,q) for p,q in zip(records,records[1:]) if q.kind=="print")
+    assert finish.axes[:3] == start.axes[:3]
+    duration = abs(finish.axes[3]-start.axes[3]) / (finish.feed/60)
+    assert finish.surface_distance/duration == pytest.approx(20.)
 
 
 def test_rotary_envelope_splits_ring_and_preserves_deposition():
@@ -367,6 +377,11 @@ def test_preview_samples_full_rotary_move_instead_of_drawing_its_endpoint_chord(
     assert np.ptp(contour[:,1]) > 100
     assert np.ptp(contour[:,2]) > 100
     assert np.ptp(np.hypot(contour[:,1],contour[:,2])) < .01
+    first_two = [k for k,r in enumerate(records) if r.kind=="print"][:2]
+    starts = [records[k-1].axes[3] % 360 for k in first_two]
+    assert starts[0] != pytest.approx(starts[1])
+    for k in first_two:
+        assert abs(records[k].axes[3]-records[k-1].axes[3]) == pytest.approx(360)
 
 
 def test_large_preview_uses_compact_float_arrays():
@@ -414,9 +429,9 @@ def test_reverse_x_profile_compiles_and_previews_physical_coordinates():
     printed = [r.axes for r in records if r.kind=="print"]
     assert all(v[0] == pytest.approx(-130) for v in printed)
     first_print = next(i for i,r in enumerate(records) if r.kind=="print")
-    assert records[first_print-1].axes[3] == pytest.approx(345)
+    assert records[first_print-1].axes[3] == pytest.approx(360)
     assert sum(records[i].axes[3]-records[i-1].axes[3]
-               for i,r in enumerate(records) if r.kind=="print") == pytest.approx(375)
+               for i,r in enumerate(records) if r.kind=="print") == pytest.approx(-360)
     np.testing.assert_allclose(Crown(model).material(printed)[:,0],30)
     with pytest.raises(ValueError,match="calibration mismatch"):
         parse_gcode(text,forward)
@@ -527,7 +542,7 @@ def test_optimized_ring_moves_seam_without_breaking_turn(sign):
     first = next(i for i,r in enumerate(records) if r.kind=="print")
     last = max(i for i,r in enumerate(records) if r.kind=="print")
     assert records[first-1].axes[3] == pytest.approx(90.)
-    assert records[last].axes[3] == pytest.approx(90.+375.*sign)
+    assert records[last].axes[3] == pytest.approx(90.+360.*sign)
     assert all(r.kind=="print" for r in records[first:last+1])
 
 

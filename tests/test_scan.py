@@ -154,6 +154,7 @@ def test_surface_move_metric_is_scoped_and_keeps_native_axis_ratios():
             self.move_d=xyz or max(abs(delta) for delta in self.axes_d[3:])
             self.is_kinematic_move=bool(xyz)
             self.accel=toolhead.max_accel if xyz else 99999999.
+            self.junction_deviation=.01
             self.max_cruise_v2=min(speed,toolhead.max_velocity)**2
             self.min_move_t=self.move_d/math.sqrt(self.max_cruise_v2)
             self.axes_r=[delta/self.move_d for delta in self.axes_d]
@@ -194,6 +195,26 @@ def test_surface_move_metric_is_scoped_and_keeps_native_axis_ratios():
     reverse=module.Move(th,(1.,0.,1.,0.,0.),(0.,0.,1.,0.,0.),20.)
     reverse.calc_junction(forward)
     assert reverse.max_start_v2==0.
+
+    # A near-pure rotary move may reverse its tiny XYZ correction or lose
+    # that correction entirely while A and E continue in the same direction.
+    th._cyl_probe_surface_distance=20.
+    first=module.Move(th,(0.,0.,1.,0.,0.),(.04,0.,1.,.6,20.),80.)
+    th._cyl_probe_surface_distance=20.
+    second=module.Move(th,(.04,0.,1.,.6,20.),(0.,0.,1.,1.2,40.),80.)
+    second.calc_junction(first)
+    assert second.max_start_v2==pytest.approx(80.**2)
+    th._cyl_probe_surface_distance=20.
+    third=module.Move(th,(0.,0.,1.,1.2,40.),(0.,0.,1.,1.8,60.),80.)
+    third.calc_junction(second)
+    assert third.max_start_v2==pytest.approx(80.**2)
+    th._cyl_probe_surface_distance=20.
+    rotary_reverse=module.Move(th,(0.,0.,1.,1.8,60.),(0.,0.,1.,2.4,40.),80.)
+    rotary_reverse.calc_junction(third)
+    assert rotary_reverse.max_start_v2==0.
+    th._cyl_probe_rotary_junctions=False
+    third.calc_junction(second)
+    assert third.max_start_v2==0.
 
 
 def test_cyl_fit_uses_buffered_rows_and_configured_seed(monkeypatch):

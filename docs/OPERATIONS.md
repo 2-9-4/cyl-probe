@@ -75,19 +75,24 @@ extrusion; the preview parser also drops such redundant moves in older files.
 
 Current slicer behavior includes:
 
-- The page starts with the supplied `a_tool` dry-run settings: 80 mm/s surface
+- The page starts with 80 mm/s surface
   and first-layer speeds, 80 mm/s XY, 30 mm/s Z, 600 degrees/second A and A
-  travel, 0.98 flow, 1 degree of first-layer anchor overtravel, and optimized
+  travel, 0.98 flow, zero first-layer anchor overtravel, and optimized
   stroke order. Layer count, layer height, bead width, and cuff width still
   come from the selected file. Cuff anchoring defaults to one bead width.
 - A junction speed stays blank for the 10 degrees/second default. Rotary
   acceleration remains bounded by the currently registered Klipper limit.
 - Z offset translates every generated machine Z coordinate, including the
   staging clearance. A positive offset raises the planned path.
-- Complete first-layer theta paths, including optional anchor rings, can
-  overtravel by 1 degree (361 degrees total) by default. Later-layer rings
-  stay at 360 degrees, and the configured retract is used between first-layer
-  theta lines.
+- Complete theta paths cover 360 degrees by default. The first-layer
+  overtravel field can add deliberate overlap. Cuff starts are staggered
+  between neighboring passes and layers where the declared A window allows
+  it. The configured retract is used between first-layer theta lines.
+- A-only travel is subject to the manual stepper's `accel` as well as the
+  registered A acceleration limit. A job's A acceleration setting can lower
+  the registered limit. The planner estimate reads the active scanner's
+  surface-junction capability, so it keeps using the running algorithm if
+  the scanner source on disk is newer.
 - Travels under 8 mm modeled surface distance skip the Z clearance hop by
   default. Inspect this route in the preview; short low travels can catch
   deposited material. Enter 0 to lift between every stroke.

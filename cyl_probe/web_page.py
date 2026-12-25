@@ -64,7 +64,7 @@ PAGE = """<!doctype html>
           <details>
             <summary>Advanced rotary settings</summary>
             <label>A junction speed (°/s)<input name="a_junction_speed" type="number" min="0" max="100" step="any" placeholder="Default · 10"></label>
-            <label>First-layer anchor overtravel (°)<input name="anchor_overtravel_deg" type="number" min="0" max="90" step="any" value="1"></label>
+            <label>First-layer anchor overtravel (°)<input name="anchor_overtravel_deg" type="number" min="0" max="90" step="any" value="0"></label>
             <label>Cuff anchoring distance (mm)<input name="cuff_anchor_distance_mm" type="number" min="0" max="230" step="any" placeholder="One bead width"></label>
             <p>Leave the A junction speed blank for 10°/s. A larger value allows faster transitions into and out of pure A moves. This setting is checked with Klipper's offline estimate.</p>
             <p>Rotary acceleration defaults to the registered Klipper A limit. A lower value is applied only for this rotary print and restored at the end; values above the registered limit are rejected.</p>

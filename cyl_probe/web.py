@@ -57,7 +57,7 @@ class Moonraker:
         status = self.request(
             "/printer/objects/query?configfile=settings&toolhead=axis_minimum,axis_maximum,"
             "max_velocity,max_accel,minimum_cruise_ratio,square_corner_velocity"
-            "&cyl_probe_scan=a_speed,a_accel,radius"
+            "&cyl_probe_scan=a_speed,a_accel,radius,surface_junctions"
         )["status"]
         config = status["configfile"]["settings"]
         head = status["toolhead"]
@@ -73,7 +73,8 @@ class Moonraker:
         rotary = dict(fields("manual_stepper "+rotary_name,"position_min position_max accel"),
                       limit_velocity=scanner["a_speed"],
                       limit_accel=scanner["a_accel"],
-                      surface_radius_max=scanner["radius"])
+                      surface_radius_max=scanner["radius"],
+                      surface_junctions=scanner.get("surface_junctions") is True)
         extruder = fields("extruder","nozzle_diameter filament_diameter max_extrude_cross_section "
                          "max_extrude_only_distance max_extrude_only_velocity max_extrude_only_accel "
                          "instantaneous_corner_velocity min_extrude_temp max_temp")
@@ -292,7 +293,7 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
         a_travel_speed=value("a_travel_speed",.1,600,a_speed),
         a_accel=a_accel,
         z_offset=value("z_offset",-10,10,0.),
-        first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,15.),
+        first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,0.),
         cuff_anchor_distance=value(
             "cuff_anchor_distance_mm",0,230,
             min(job.width,job.anchor_ring_width) if job.anchor_ring_width else 0.),

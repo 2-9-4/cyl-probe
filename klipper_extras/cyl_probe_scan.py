@@ -33,6 +33,8 @@ def apply_surface_distance(move, toolhead, distance):
         raise ValueError("Rotary surface radius is unavailable")
     xyz_distance = math.sqrt(sum(delta*delta for delta in move.axes_d[:3]))
     angle_distance = abs(move.axes_d[4]) if len(move.axes_d) > 4 else 0.
+    if not (xyz_distance or angle_distance):
+        raise ValueError("CYL_G1 requires XYZ or rotary motion")
     possible_surface_distance = xyz_distance + max_radius*math.radians(angle_distance)
     if distance > possible_surface_distance + max(.05,possible_surface_distance*.001):
         raise ValueError("CYL_G1 surface distance exceeds the configured rotary envelope")
@@ -45,6 +47,34 @@ def apply_surface_distance(move, toolhead, distance):
     move.delta_v2 = 2.*distance*move.accel
     move.mcr_delta_v2 = 2.*distance*toolhead.mcr_pseudo_accel
     move._cyl_probe_surface_move = True
+
+
+def surface_tangent(move):
+    """Direction in surface millimeters, including the circumferential component."""
+    xyz = move.axes_r[:3]
+    xyz_squared = sum(value * value for value in xyz)
+    rotary_delta = move.axes_d[4]
+    if rotary_delta and xyz_squared < 1.:
+        rotary = math.copysign(math.sqrt(1. - xyz_squared), rotary_delta)
+        return (*xyz, rotary)
+    norm = math.sqrt(xyz_squared)
+    return (*(value / norm for value in xyz), 0.)
+
+
+def surface_junction_limit(move, previous, limit):
+    # Apply Klipper's approximated centripetal junction calculation to
+    # surface directions. Native A/E limits still use real axis ratios.
+    cosine = -sum(a * b for a, b in zip(surface_tangent(move), surface_tangent(previous)))
+    sin_half = math.sqrt(max(.5 * (1. - cosine), 0.))
+    cos_half = math.sqrt(max(.5 * (1. + cosine), 0.))
+    if sin_half >= 1. or not cos_half:
+        return limit
+    radius_factor = sin_half / (1. - sin_half)
+    length_factor = .25 * sin_half / cos_half
+    return min(limit,
+               radius_factor * move.junction_deviation * move.accel,
+               radius_factor * previous.junction_deviation * previous.accel,
+               length_factor * move.delta_v2, length_factor * previous.delta_v2)
 
 
 def install_surface_move_support(toolhead_module):
@@ -73,30 +103,32 @@ def install_surface_move_support(toolhead_module):
                 self.max_start_v2 = 0.
                 self.max_mcr_start_v2 = 0.
                 return
-            # Retain Klipper's XYZ cornering limit using unit XYZ tangents.
-            # The move scalar is now surface millimeters, so axes_r[:3] is
-            # scaled by XYZ/surface and cannot be used as a direction cosine.
-            self_xyz = math.sqrt(sum(value*value for value in self.axes_d[:3]))
-            prev_xyz = math.sqrt(sum(value*value for value in prev_move.axes_d[:3]))
-            if self_xyz and prev_xyz:
-                self.axes_r[:3] = [value/self_xyz for value in self.axes_d[:3]]
-                prev_move.axes_r[:3] = [value/prev_xyz for value in prev_move.axes_d[:3]]
-                try:
-                    return super().calc_junction(prev_move)
-                finally:
-                    self.axes_r[:3] = [value/self.move_d for value in self.axes_d[:3]]
-                    prev_move.axes_r[:3] = [value/prev_move.move_d
-                                            for value in prev_move.axes_d[:3]]
-            if bool(self_xyz) != bool(prev_xyz):
-                self.max_start_v2 = 0.
-                self.max_mcr_start_v2 = 0.
-                return
+            rotary_junctions = getattr(self.toolhead, "_cyl_probe_rotary_junctions", True)
+            if not rotary_junctions:
+                # Offline audit of a running scanner that predates surface
+                # junctions. Its planner used only the unit XYZ directions.
+                self_xyz = math.hypot(*self.axes_d[:3])
+                prev_xyz = math.hypot(*prev_move.axes_d[:3])
+                if self_xyz and prev_xyz:
+                    self_ratio, prev_ratio = self.axes_r[:3], prev_move.axes_r[:3]
+                    self.axes_r[:3] = [value/self_xyz for value in self.axes_d[:3]]
+                    prev_move.axes_r[:3] = [value/prev_xyz for value in prev_move.axes_d[:3]]
+                    try:
+                        return super().calc_junction(prev_move)
+                    finally:
+                        self.axes_r[:3], prev_move.axes_r[:3] = self_ratio, prev_ratio
+                if bool(self_xyz) != bool(prev_xyz):
+                    self.max_start_v2 = 0.
+                    self.max_mcr_start_v2 = 0.
+                    return
             extra_limits = [axis.calc_junction(prev_move, self, index+3)
                             for index, axis in enumerate(self.toolhead.extra_axes)]
             max_start_v2 = min(
                 [self.max_cruise_v2, prev_move.max_cruise_v2,
                  prev_move.next_junction_v2,
                  prev_move.max_start_v2+prev_move.delta_v2] + extra_limits)
+            if rotary_junctions:
+                max_start_v2 = surface_junction_limit(self, prev_move, max_start_v2)
             self.max_start_v2 = max_start_v2
             self.max_mcr_start_v2 = min(
                 max_start_v2, prev_move.max_mcr_start_v2+prev_move.mcr_delta_v2)
@@ -405,7 +437,7 @@ class CylProbeScan:
                      if self.points and self.index == len(self.points) else None)
         return dict(self.settings,armed=self.armed,
                     cold_probe_active=self.cold_probe_active,
-                    print_accel_override=True,
+                    print_accel_override=True, surface_junctions=True,
                     points=len(self.points),index=self.index,
                     completed_scan=self.loaded_scan or completed)
 

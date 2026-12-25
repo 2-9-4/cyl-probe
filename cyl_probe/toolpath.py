@@ -163,7 +163,7 @@ class Process:
     a_travel_speed: float | None = None
     a_accel: float | None = None
     z_offset: float = 0.0
-    first_layer_anchor_overtravel: float = 15.0
+    first_layer_anchor_overtravel: float = 0.0
     cuff_anchor_distance: float | None = None
 
 
@@ -517,6 +517,10 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
 
     a_min,a_max = limits.axes[3]
 
+    def turn_bounds(low, high, window_min, window_max):
+        return (math.ceil((window_min-low)/360.-1e-10),
+                math.floor((window_max-high)/360.+1e-10))
+
     def bounded_orientation(path, reference):
         """Keep equivalent unwrapped paths inside the declared A window.
 
@@ -535,8 +539,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         half_window = max(720.,(high-low)/2+360.)
         path_min = max(a_min,limits.initial_a-half_window)
         path_max = min(a_max,limits.initial_a+half_window)
-        k_low = math.ceil((path_min-low)/360.-1e-10)
-        k_high = math.floor((path_max-high)/360.+1e-10)
+        k_low,k_high = turn_bounds(low,high,path_min,path_max)
         if k_low>k_high:
             raise ValueError(
                 f"A endpoint path span {high-low:.3f}° cannot fit declared limits "
@@ -575,7 +578,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         selected = tuple(reversed(path)) if reverse else path
         return selected,model.axial_direction*360.*turns
 
-    def make_anchor_band(start, end, overtravel=0.0):
+    def make_anchor_band(start, end, layer, overtravel):
         if job.anchor_ring_width <= 0:
             return ()
         lo, hi = start, end
@@ -585,7 +588,21 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         count = max(1, math.ceil(max(0.0, last-first) / spacing) + 1)
         stations = ([.5 * (first+last)] if count == 1 else
                     [first + (last-first) * index/(count-1) for index in range(count)])
-        return tuple(((station, 0.0), (station, 360.0+overtravel)) for station in stations)
+        # Separate adjacent starts by two bead widths along the circumference.
+        # Offset successive layers too, so any stop/start marks don't stack.
+        seam_pitch = math.degrees(2 * job.width / model.radius((lo+hi)/2-COLLAR))
+        paths = []
+        for index, station in enumerate(stations):
+            seam = (index + (layer-1)/2) * seam_pitch
+            if a_max-a_min < 720.+overtravel:
+                first_a = crown.point(station,seam,nozzle_h)[3]
+                last_a = crown.point(station,seam+360.+overtravel,nozzle_h)[3]
+                low, high = sorted((first_a,last_a))
+                first_turn, last_turn = turn_bounds(low, high, a_min, a_max)
+                if first_turn > last_turn:
+                    seam = 0.
+            paths.append(((station, seam), (station, seam+360.0+overtravel)))
+        return paths
 
     def overtravel_ring(path, degrees):
         if len(path) < 2:
@@ -726,15 +743,20 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 endpoint = target
                 if length <= 1e-10:
                     continue
-                xyz = math.dist(target[:3],prev[:3])
-                da = abs(target[3]-prev[3])
-                dz = abs(target[2]-prev[2])
+                # Use the coordinates Klipper will actually parse when
+                # choosing between linear and rotary-only feed units.
+                start_axes, end_axes = np.round(prev,6), np.round(target,6)
+                xyz = math.dist(end_axes[:3],start_axes[:3])
+                da = abs(end_axes[3]-start_axes[3])
+                dz = abs(end_axes[2]-start_axes[2])
+                if not xyz and not da:
+                    continue
                 volume = length*bead_area
                 seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
                               dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
                 # Candidate stock-Klipper timing only; pure rotary
                 # extrusion/lookahead/PA are intentionally not qualified.
-                distance = xyz if xyz >= 1e-9 else max(da,volume/area)
+                distance = xyz if xyz else max(da,round(volume/area,7))
                 if distance <= 1e-8:
                     raise ValueError("material segment maps to no machine motion")
                 emit(target,volume/area,60*distance/seconds,layer,"print",length)
@@ -771,9 +793,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 if not layer_paths:
                     raise ValueError(f"alternate layer {layer} has no theta paths")
         anchor_paths = (
-            make_anchor_band(job.start, job.start + job.anchor_ring_width,
+            make_anchor_band(job.start, job.start + job.anchor_ring_width, layer,
                              anchor_overtravel if layer == 1 else 0.0)
-            + make_anchor_band(job.end - job.anchor_ring_width, job.end,
+            + make_anchor_band(job.end - job.anchor_ring_width, job.end, layer,
                                anchor_overtravel if layer == 1 else 0.0)
         )
         body_paths = []

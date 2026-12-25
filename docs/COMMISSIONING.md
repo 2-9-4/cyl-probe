@@ -269,3 +269,28 @@ radius above the configured 60 mm, the compiler subdivides the material path
 and recomputes each segment's distance, feed and extrusion. Rings already
 within the envelope retain their existing segmentation. This also keeps the
 same guard in effect when the printable output runs on Klipper.
+
+## Cuff junctions and periodic seam
+
+An offline replay of the owner's four-layer LineStudio file and the current
+diagnostic fit reproduced low junction speeds within individual cuff rings.
+The large cuff's fitted XYZ crown shifts by up to 0.147 mm in Y and Z over a
+turn. The compiler therefore retains the calibrated subdivisions and the
+rotary-distance guard. The scanner's deposition lookahead adds the signed
+circumferential component to the XYZ tangent so small gantry corrections
+can reverse without slowing the rotary path. Klipper still checks its native
+axis and extrusion limits. At the sample's 80 mm/s target, the offline planner
+accepted all 129,318 records with every internal junction across 112 cuff
+rings near 80 mm/s. The 178 full-turn body strokes took 740 seconds, down
+from 961 seconds with the loaded planner algorithm on the same output.
+A-only travel remains capped by the manual stepper acceleration, separate
+from the registered limit used by coordinated moves.
+
+The slicer now defaults to zero first-layer overtravel and staggers cuff
+starts. The source file had no coincident duplicate segments modulo 360°.
+It did split several continuous artwork strokes at the wrap, producing
+colocated endpoints and extra start/stop events. For example, the 1-based
+paths 116 and 117 meet at S=34.729774 mm and theta 0°/360°. LineStudio can emit
+such a stroke as a single polyline with unwrapped theta, shifting the
+continuation by a whole turn. This retains the geometry through the seam.
+Physical seam appearance and motion have not been validated.
