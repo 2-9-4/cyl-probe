@@ -90,7 +90,10 @@ def test_print_export_uses_surface_distance_for_rotary_deposition():
     output = executable_gcode(dry,model,210,0)
     print_moves = [line for line in output.splitlines() if line.startswith("CYL_G1 ")]
     assert print_moves
-    assert all(" L=" in line and " E" in line and " F" in line for line in print_moves)
+    for line in print_moves:
+        parameters = dict(word.split("=", 1) for word in line.split()[1:])
+        assert {"L", "X", "Y", "Z", "A", "E", "F"} == parameters.keys()
+        assert all(float(parameters[key]) > 0 for key in ("L", "E", "F"))
     assert not any(line.startswith("G1 ") and "surface_mm=" in line
                    for line in output.splitlines())
 

@@ -1,6 +1,5 @@
 """Convert a verified compiler preview into an operator-started rotary job."""
 import math
-import re
 from .toolpath_preview import parse_gcode
 
 
@@ -28,13 +27,15 @@ def executable_gcode(text, model, hotend, bed, junction=10, a_accel=None):
                     raise ValueError("Cannot convert zero-length rotary deposition move")
                 target_seconds = scalar_distance/old_speed
                 surface_feed = 60.*record.surface_distance/target_seconds
-                command = command.split(" ; layer=",1)[0]
-                command = command.replace("G1 ","CYL_G1 L=%.9f "%record.surface_distance,1)
-                command,feed_replacements = re.subn(
-                    r"(?<= )F[-+]?(?:\d+(?:\.\d*)?|\.\d+)",
-                    "F%.6f"%surface_feed,command,count=1)
-                if "CYL_G1 " not in command or feed_replacements != 1:
+                words = command.split(" ; layer=", 1)[0].split()[1:]
+                if sum(word.startswith("F") for word in words) != 1:
                     raise ValueError("Could not encode rotary surface move")
+                parameters = [
+                    f"F={surface_feed:.6f}" if word.startswith("F")
+                    else f"{word[0]}={word[1:]}"
+                    for word in words
+                ]
+                command = f"CYL_G1 L={record.surface_distance:.9f} " + " ".join(parameters)
             previous = record.axes
         body.append(command)
     if record_index != len(records):
