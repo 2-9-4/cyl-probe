@@ -581,6 +581,44 @@ def test_connected_theta_spiral_keeps_winding_and_obeys_a_limits():
                     process=Process(first_layer_anchor_overtravel=0))
 
 
+@pytest.mark.parametrize("axis_direction", [1, -1])
+@pytest.mark.parametrize("optimize", [False, True])
+def test_long_spiral_approach_and_exit_use_nearby_equivalent_angles(axis_direction, optimize):
+    from cyl_probe.print_export import executable_gcode
+
+    doc = document([[[30, 0], [195, 93*360+45]], [[30, 18], [195, 18]]], 2)
+    doc["print"].update(first_layer="theta_rings", other_layers="alternate",
+                        anchor_ring_width_mm=2)
+    forward = concentric()
+    model = Model(forward.x,forward.p,axis_direction)
+    limits = example_limits()
+    if axis_direction < 0:
+        limits["x"] = [-400,0]
+    dry = compile_job(job_from_dict(doc),model,limits_from_dict(limits),
+                      process=Process(optimize_order=optimize,cuff_anchor_distance=.2))
+    records = parse_gcode(dry,model)
+    rotation_travels = [abs(second.axes[3]-first.axes[3])
+                        for first,second in zip(records,records[1:]) if second.kind=="travel"]
+    assert max(rotation_travels) <= 180.000001
+    # Cuff clipping shortens the source a little. The spiral must still
+    # deposit continuously for more than 90 turns.
+    from itertools import groupby
+    runs = [abs(sum(delta for _,delta in group)) for printing,group in groupby(
+        ((second.kind=="print", second.axes[3]-first.axes[3])
+         for first,second in zip(records,records[1:])),key=lambda item:item[0])
+        if printing]
+    assert sum(run > 90*360 for run in runs) == 1
+    assert "G92" not in executable_gcode(dry,model,195,0)
+
+
+def test_spiral_declines_multi_turn_travel_for_restrictive_a_limits():
+    doc = document([[[30, 0], [195, 99*360]]], 1)
+    limits = example_limits()
+    limits["a"] = [-18000, 18000]
+    with pytest.raises(ValueError, match="A travel to the next path would exceed one revolution"):
+        compiled(doc,limits=limits)
+
+
 @pytest.mark.parametrize("direction", [1, -1])
 def test_tapered_spiral_holds_one_surface_feed_through_rotary_speed_limit(direction):
     from cyl_probe.print_export import executable_gcode

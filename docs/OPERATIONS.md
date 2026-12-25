@@ -129,10 +129,10 @@ ssh voron 'journalctl -k -n 100 --no-pager | grep -Ei "oom|out of memory|killed 
 ```
 
 If this recurs, confirm the service has recovered before retrying. Avoid
-repeated submissions while a compile is still running. The compiler also
-keeps long rotary jobs within a bounded equivalent A coordinate window and
-can reverse whole strokes when needed, so repeated paths do not accumulate
-unbounded absolute A coordinates.
+repeated submissions while a compile is still running. The compiler shifts
+whole paths by full turns and can reverse strokes within the declared A
+limits. After a long spiral, the following path starts near the accumulated
+A coordinate to avoid physical unwinding.
 
 ## Deploy a web-only code change
 

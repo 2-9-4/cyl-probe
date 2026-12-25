@@ -363,3 +363,18 @@ surface-aware algorithm they matched the emitted feeds to 0.1 mm/s.
 The remaining repeated corner braking is in the loaded Klipper module.
 104 tests passed, including the native regression and the web integration
 test. Physical speed and print quality have not been measured.
+
+## Spiral approach and exit travel
+
+The previous executable included a 5,726° (15.9-turn) reposition around
+a spiral. The slicer had centered long paths around the job's initial A
+and required short paths to return to that area's compact coordinate
+range. The slicer now selects a nearby equivalent A start using the
+declared axis limits. Both the approach and exit use the running
+unwrapped coordinate, with no A reset.
+
+A before/after replay of the bundled spiral reduced the longest A travel
+from 16,680° to 124°. Both 92.894-turn deposition paths were retained
+and native lookahead accepted the recompiled moves. Regressions cover
+forward and reverse fixtures, optimized and source path ordering, and
+failure when the declared limits would force a multi-turn reposition.

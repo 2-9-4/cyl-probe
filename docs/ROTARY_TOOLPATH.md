@@ -249,14 +249,13 @@ from the nominal large face, not the transition. Azimuth zero follows
 Model.point; positive phase requires positive A to bring it to the
 crown on a concentric mandrel. Never wrap individual motion coordinates.
 A full ring from 0 to 360 retains the complete revolution. The compiler
-shifts each entire path by whole turns. Absolute A coordinates stay within a
-small working window around the requested start angle, bounded by the actual
-declared A limits. If source direction would push a path out of that window,
-the compiler may reverse the complete path, preserving its geometry and bead
-volume while changing the rotation direction. This prevents long jobs from
-accumulating unwrapped A coordinates toward Klipper's manual-stepper limits.
-Klipper's G92 handler does not reset an extra GCODE_AXIS such as A, so no
-G92-based reset is emitted.
+shifts each entire path by whole turns to start near the current A
+coordinate. The compiler may reverse the complete path while preserving
+its geometry and bead volume. When repositioning costs tie, it prefers a
+compact range around the initial A coordinate. The accumulated spiral
+angle carries forward into the next path and the job uses no coordinate
+reset. If the declared A limits leave no approach within one revolution,
+the compiler reports an error.
 
 The slicer compares the design radii at both ends and at the collar transition
 where applicable. The web slicer preserves the file's axial position when it

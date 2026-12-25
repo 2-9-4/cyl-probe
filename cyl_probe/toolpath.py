@@ -533,27 +533,28 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         angles = [float(crown.point(*point,nozzle_h)[3]) for point in path]
         low,high = min(angles),max(angles)
         first,last = angles[0],angles[-1]
-        # Absolute A is only a coordinate label for a periodic axis. Keep
-        # ordinary paths within two turns of the requested start coordinate;
-        # expand this safe window when one individual path needs more room.
-        half_window = max(720.,(high-low)/2+360.)
-        path_min = max(a_min,limits.initial_a-half_window)
-        path_max = min(a_max,limits.initial_a+half_window)
-        k_low,k_high = turn_bounds(low,high,path_min,path_max)
+        k_low,k_high = turn_bounds(low,high,a_min,a_max)
         if k_low>k_high:
             raise ValueError(
                 f"A endpoint path span {high-low:.3f}° cannot fit declared limits "
-                f"[{path_min:.3f}, {path_max:.3f}] without an axis rebase")
+                f"[{a_min:.3f}, {a_max:.3f}]")
+        # Prefer a compact coordinate range on a tie. A hard window around
+        # initial A would force physical winding and unwinding at spirals.
+        half_window = max(720.,(high-low)/2+360.)
 
         candidates = []
-        for reverse,start_a,end_a in ((False,first,last),(True,last,first)):
+        for reverse,start_a in ((False,first),(True,last)):
             nearest = int(round((reference-start_a)/360.))
             turns = min(k_high,max(k_low,nearest))
-            start = start_a+360*turns
-            end = end_a+360*turns
-            # Keep the ordered orientation unless a fully scored reposition
-            # proves the opposite direction is shorter. Preserve the input
-            # direction on a tie.
+            offset = 360.*turns
+            start = start_a+offset
+            rotation = abs(start-reference)
+            if rotation > 360.+1e-6:
+                continue
+            outside_compact_range = max(abs(low+offset-limits.initial_a),
+                                        abs(high+offset-limits.initial_a)) > half_window
+            # Compare repositioning costs before preferring a compact range
+            # and then the input direction.
             selected = tuple(reversed(path)) if reverse else path
             if process.optimize_order and prev is not None:
                 target = crown.point(*selected[0],nozzle_h)
@@ -569,12 +570,16 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 else:
                     clearance = limits.safe_z
                 score = (math.dist(prev[:2],target[:2])/limits.xyz_speed
-                         +abs(start-prev[3])/a_travel_speed
+                         +rotation/a_travel_speed
                          +(abs(clearance-prev[2])+abs(clearance-target[2]))/limits.z_speed)
             else:
-                score = abs(start-reference)
-            candidates.append((score,reverse,turns))
-        _,reverse,turns = min(candidates,key=lambda candidate:(candidate[0],candidate[1]))
+                score = rotation
+            candidates.append((score,outside_compact_range,reverse,turns))
+        if not candidates:
+            raise ValueError(
+                "A travel to the next path would exceed one revolution within the "
+                "declared limits. The path needs a different A starting coordinate or range.")
+        _,_,reverse,turns = min(candidates)
         selected = tuple(reversed(path)) if reverse else path
         return selected,model.axial_direction*360.*turns
 
