@@ -8,13 +8,16 @@ FRACTIONS = (-.50,-.33,-.17,0.,.17,.33,.50)
 PLAN_FRACTIONS = (-.50,-.17,0.,.17,.50)
 
 
-def plan(seed):
+def plan(seed, fast_scan=False):
     """Nominal scan points with predicted crown height; NOT motion commands."""
     x,y,z = seed
     for a in ANGLES:
-        for t in STATIONS:
+        for index,t in enumerate(STATIONS):
+            if fast_scan and index not in (0,1,3,6,7,8):
+                continue
             r = 60-NOMINAL_TAPER*max(0,t)
-            for f in PLAN_FRACTIONS:
+            sparse = fast_scan and index not in (0,1,6)
+            for f in ((-.5,0.,.5) if sparse else PLAN_FRACTIONS):
                 dy = r*f
                 yield (x+t,y+dy,z+np.sqrt(r*r-dy*dy),a)
 

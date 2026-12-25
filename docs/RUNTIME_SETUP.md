@@ -48,3 +48,24 @@ Wait for **both** actual extruder and bed temperatures to be <=40 C (default, co
 For the owner-verified installed-fixture route, `CYL_HOME CONFIRM=1 EXPECTED_Z=<contact Z>` performs G28, Z-only lift to 175, XY-only move to X235/Y25, rotary zero/register, arm and one point test. The helper sets the runtime fixture-installed and cold-probe declarations; it does not save config. It requires an explicit expected contact height, refuses to reset saved-in-memory scan rows, and stops disarmed on any error. Only use it with an operator present after verifying the installed fixture and physical rotary index. The speed values are user-selected finite positive settings without plugin ceilings.
 
 The existing flat-bed workflow is unchanged when the fixture is declared removed, except CYL commands default to cold probing. Do not run QGL on the mounted mandrel. Revisit safe homing/parking with actual dimensions and support positions. Calibration does not correct gross gantry mislevel or mechanical shifts after mounting.
+
+## Shorter calibration
+
+With the updated scanner loaded, select `CYL_CONFIG FAST_SCAN=1` while
+disarmed, or set `fast_scan: True` in the scanner section. The default
+`FAST_SCAN=0` retains all 180 points. The short plan takes 24 contacts per
+cardinal angle, in the original order. It keeps five transverse positions
+at the outer two collar stations and the 75/215 taper station. It keeps
+both edges and the middle position at the transition seed and the 135/215
+and 200/215 taper stations. The optional intermediate pass still adds 36
+points, giving 132 total in fast mode. Use `python -m cyl_probe plan` with
+`--fast-scan` for the nominal +X layout without machine-specific clipping.
+
+Save any rows before changing settings. Run `CYL_DRY_RUN` for each plan.
+The feed-only estimate uses nominal trigger heights and requested speeds.
+Machine limits, acceleration, probe synchronization and batching affect
+actual time. A smaller `probe_approach_clearance` moves the changeover to
+probe speed closer to the same upper trigger bound, subject to the same
+clearance cap. Review those heights independently. Follow FIRST_TEST.md,
+including cold conditions, the miss test and attended single-point checks,
+before batching. Keep the full plan for baseline and repeatability checks.

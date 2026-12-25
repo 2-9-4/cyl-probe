@@ -42,8 +42,29 @@ def test_below_native_minimum():
     assert h.z_min_position==0.
 
 
-def test_plan_matches_offline():
-    np.testing.assert_allclose(list(nominal_plan((115,150,75))),list(plan((115,150,75))))
+@pytest.mark.parametrize("fast", [False, True])
+def test_plan_matches_offline(fast):
+    np.testing.assert_allclose(list(nominal_plan((115,150,75),fast_scan=fast)),
+                               list(plan((115,150,75),fast_scan=fast)))
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_fast_scan_retains_contacts_and_validation_pass(direction):
+    args = dict(center=(115,150,75),axial_direction=direction,
+                y_min=140,y_max=162,intermediate_angles=True)
+    full = list(nominal_plan(**args))
+    fast = list(nominal_plan(**args,fast_scan=True))
+    assert len(fast) == 96+36
+    assert fast[96:] == full[180:]
+    assert [p for p in full if p in fast] == fast
+    for a in (0,90,180,270):
+        group = [p for p in fast if p[3]==a]
+        assert len(group) == 24
+        assert [sum(abs(p[0]-115-direction*t)<1e-8 for p in group)
+                for t in (-12.5,-10,0,75,135,200)] == [5,5,3,5,3,3]
+        for axis in range(3):
+            for extreme in (min,max):
+                assert extreme(p[axis] for p in group)==extreme(p[axis] for p in full)
 
 
 def test_plan_supports_negative_x_axis():
@@ -571,6 +592,15 @@ def test_dry_run_reports_extremes_without_moving():
     assert "Per-point conformal approach Z range" in report
     assert "from approach 9.000" in report
     assert "Dry bounds: PASS" in report
+    s.configure(SetupCommand(FAST_SCAN=1,PROBE_APPROACH_CLEARANCE=2))
+    s.dry_run(cmd)
+    fast=cmd.messages[-1]
+    assert "NO MOTION; 96 points" in fast
+    assert "Dry bounds: PASS" in fast
+    assert "rawZ=141.808" in fast and "from approach 6.000" in fast
+    def duration(message):
+        return float(message.split("Nominal feed-only ")[1].split()[0])
+    assert duration(fast) < duration(report)*.65
 
 
 def test_dry_run_identifies_out_of_travel_points():

@@ -41,6 +41,9 @@ def main():
         q.add_argument("--output",required=True,type=Path)
         if cmd == "simulate":
             q.add_argument("--seed",type=int,default=7)
+        if cmd == "plan":
+            q.add_argument("--fast-scan", action="store_true",
+                           help="use the 96-point cardinal-angle subset")
     q = sub.add_parser("compile", help="compile non-executable rotary G-code for inspection")
     q.add_argument("job", type=Path)
     q.add_argument("--profile", required=True, type=Path)
@@ -110,7 +113,7 @@ def main():
         elif args.cmd == "plan":
             if not np.isfinite(args.seed_center).all():
                 raise ValueError("nonfinite seed")
-            write_csv(args.output,plan(args.seed_center),["x","y","predicted_z","a"])
+            write_csv(args.output,plan(args.seed_center,args.fast_scan),["x","y","predicted_z","a"])
             print("Nominal dry plan only; NOT safe motion coordinates.")
         else:
             report = fit_machine(read_csv(args.csv),args.seed_center,args.axial_direction,

@@ -9,6 +9,8 @@ cold_max_temp: 40
 rotary_stepper: rotary
 # axial_direction: 1 for narrow end toward +X; -1 for narrow end toward -X.
 axial_direction: 1
+# Opt into the 96-point subset after reviewing the dry run.
+fast_scan: False
 # Native rotary only. Add 36 sparse validation points at intermediate A.
 intermediate_angles: False
 # Nominal cylinder shape for the initial scan; replace for each mandrel.

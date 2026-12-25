@@ -173,6 +173,8 @@ TAPER_STATION_FRACTIONS = (0., 5./215., 30./215., 75./215., 135./215., 200./215.
 ANGLES = (0., 90., 180., 270.)
 INTERMEDIATE_ANGLES = (45., 135., 225., 315.)
 VALIDATION_STATIONS = (1, 6, 8)
+FAST_STATIONS = (0, 1, 3, 6, 7, 8)
+FAST_WIDE_STATIONS = (0, 1, 6)
 FRACTIONS = (-.50, -.33, -.17, 0., .17, .33, .50)
 PROBE_XY_TOLERANCE = .02
 A_POSITION_TOLERANCE = .002
@@ -180,7 +182,7 @@ A_POSITION_TOLERANCE = .002
 
 def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
                  taper_length=215., taper_angle=5., y_min=None,y_max=None,
-                 intermediate_angles=False):
+                 intermediate_angles=False, fast_scan=False):
     x,y,z = center
     if axial_direction not in (-1, 1):
         raise ValueError("axial_direction must be -1 or 1")
@@ -197,7 +199,9 @@ def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
         f*taper_length for f in TAPER_STATION_FRACTIONS[1:])
     angles = ANGLES + INTERMEDIATE_ANGLES if intermediate_angles else ANGLES
     for a in angles:
-        station_indices = VALIDATION_STATIONS if a in INTERMEDIATE_ANGLES else range(len(stations))
+        validation = a in INTERMEDIATE_ANGLES
+        station_indices = VALIDATION_STATIONS if validation else (
+            FAST_STATIONS if fast_scan else range(len(stations)))
         for index in station_indices:
             t = stations[index]
             r = radius - math.tan(math.radians(taper_angle))*max(0.,t)
@@ -207,7 +211,8 @@ def nominal_plan(center, axial_direction=1, radius=60., collar_length=15.,
                 raise ValueError("Y bounds leave no transverse probe coverage")
             fractions=(FRACTIONS if f_min<=-.5 and f_max>=.5 else
                        tuple(f_min+i*(f_max-f_min)/6. for i in range(7)))
-            transverse = (0, 3, 6) if a in INTERMEDIATE_ANGLES else (0, 2, 3, 4, 6)
+            sparse = validation or (fast_scan and index not in FAST_WIDE_STATIONS)
+            transverse = (0, 3, 6) if sparse else (0, 2, 3, 4, 6)
             for i in transverse:
                 f = fractions[i]
                 yield (x+axial_direction*t,y+r*f,z+r*math.sqrt(1-f*f),a)
@@ -291,7 +296,7 @@ class CylProbeScan:
     INTS = (("axial_direction",1),)
     BOOLS = (("point_only",True),("fixture_installed",False),
              ("cold_probe",True),("allow_fixture_g28",False),
-             ("intermediate_angles",False))
+             ("intermediate_angles",False),("fast_scan",False))
     BLOCKED = ("G28","QUAD_GANTRY_LEVEL","BED_MESH_CALIBRATE",
                "BED_MESH_PROFILE","PRINT_START","PRINT_END",
                "PROBE","PROBE_ACCURACY","PROBE_CALIBRATE")
@@ -381,7 +386,7 @@ class CylProbeScan:
         self.points=[] if self.point_only or None in center else list(
             nominal_plan(center,self.axial_direction,self.radius,
                          self.collar_length,self.taper_length,self.taper_angle,
-                         self.ymin,self.ymax,self.intermediate_angles))
+                         self.ymin,self.ymax,self.intermediate_angles,self.fast_scan))
 
     def configure(self,gcmd):
         if self.armed:
@@ -726,6 +731,15 @@ class CylProbeScan:
             endpoints=[(p,p[2]+zoff-self.window,p[2]+zoff+self.window)
                        for p in self.points]
             approach_zs=[self._approach_z(p,zoff) for p in self.points]
+            # Compare plans at nominal trigger heights and requested feeds.
+            # Include both legs to full clearance and all inter-point travel.
+            descent=sum(z-p[2]-zoff for z,p in zip(approach_zs,self.points))
+            lift=sum(2*(self.clearance-z) for z in approach_zs)+descent
+            xy=sum(math.hypot(p[0]-q[0],p[1]-q[1])
+                   for p,q in zip(self.points,self.points[1:]))
+            rotation=sum(abs(p[3]-q[3]) for p,q in zip(self.points,self.points[1:]))
+            seconds=(descent/self.probe_speed+lift/self.z_speed+
+                     xy/self.xy_speed+rotation/self.a_speed)
             low=min(endpoints,key=lambda row:row[1])
             high=max(endpoints,key=lambda row:row[2])
             angles=sorted({point[3] for point in self.points})
@@ -735,6 +749,8 @@ class CylProbeScan:
                    (self.clearance,zoff,self.window),
                    "Per-point conformal approach Z range=[%.3f, %.3f]; configured margin above accepted window=%.3f"%
                    (min(approach_zs),max(approach_zs),self.approach_clearance),
+                   "Nominal feed-only %.1f s (probe %.1f mm, other Z %.1f mm, XY %.1f mm, A %.1f deg). Excludes staging, machine caps, acceleration and waits."%
+                   (seconds,descent,lift,xy,rotation),
                    "XY limits X[%.3f, %.3f] Y[%.3f, %.3f]; machine XYZ limits X[%.3f, %.3f] Y[%.3f, %.3f] Z[%.3f, %.3f]"%
                    (self.xmin,self.xmax,self.ymin,self.ymax,
                     amin[0],amax[0],amin[1],amax[1],amin[2],amax[2])]

@@ -378,3 +378,35 @@ from 16,680° to 124°. Both 92.894-turn deposition paths were retained
 and native lookahead accepted the recompiled moves. Regressions cover
 forward and reverse fixtures, optimized and source path ordering, and
 failure when the declared limits would force a multi-turn reposition.
+
+## Fast scan replay (2026-12-25)
+
+The 96-point subset was selected by comparing candidate plans on three
+existing scans. Rows are indexed by position within each angle group,
+so the earlier scan's different station seed is retained. For each angle
+keep station indices 0, 1, 3, 6, 7 and 8. At 0, 1 and 6 keep the five
+standard transverse samples (indices 0, 2, 3, 4, 6 on a seven-point grid).
+Elsewhere keep both ends and the center. Fit the subset with the normal
+gates and score every omitted sample against the frozen fit.
+
+| Source | Omitted | RMS mm | Max mm | Radius shift mm | Taper shift ° |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Archived 252 | 156 | 0.0527 | 0.1099 | +0.0893 | +0.0429 |
+| Archived 180 | 84 | 0.0554 | 0.1272 | +0.0598 | +0.0664 |
+| Latest completed 180 (full RMS 0.0429 mm) | 84 | 0.0481 | 0.1198 | +0.0060 | +0.0118 |
+
+All three subset fits passed the fit diagnostics. Both archives exceeded
+the 0.05 mm held-out RMS goal. The rows were used to choose the subset,
+so these results need independent checks, especially at intermediate angles.
+No angular residual correction was inferred from the four cardinal angles.
+
+The updated CYL_DRY_RUN was exercised offline against a status snapshot
+and the scanner include during a print. The shorter plan retained the
+extremes and miss endpoints and passed numerical bounds. With the latest
+recorded contact heights, the configured Z velocity cap and full clearance
+between every point, a feed-only replay took 449 s for 180 points, 255 s
+for 96, and 237 s for 96 with the approach margin reduced from 5 to 2 mm.
+Timing excludes initial staging, acceleration, communication, probing
+overhead and pauses. The existing high trigger bound is just 0.038 mm
+below clearance. Review the physical sweep and capped approach at the
+collar before any scan. No motion or live G-code was used for this replay.
