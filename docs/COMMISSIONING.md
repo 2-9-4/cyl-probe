@@ -259,3 +259,13 @@ passed 92 tests; the existing socket-binding web test was deselected because
 the workspace blocks listener binding. No printer motion occurred. The code
 has not been deployed to the printer, so runtime loading and physical print
 behavior remain unverified.
+
+## Slicer rotary envelope compatibility
+
+The web slicer uses the active scanner radius for both compilation and the
+native planner estimate. If the calibrated deposition distance exceeds the
+running scanner's per-move envelope, for example on a ring at an effective
+radius above the configured 60 mm, the compiler subdivides the material path
+and recomputes each segment's distance, feed and extrusion. Rings already
+within the envelope retain their existing segmentation. This also keeps the
+same guard in effect when the printable output runs on Klipper.

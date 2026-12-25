@@ -50,14 +50,14 @@ class Moonraker:
 
     def rotary_limits(self):
         status = self.request(
-            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,print_accel_override")["status"]
+            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,radius,print_accel_override")["status"]
         return status["cyl_probe_scan"]
 
     def planner_settings(self):
         status = self.request(
             "/printer/objects/query?configfile=settings&toolhead=axis_minimum,axis_maximum,"
             "max_velocity,max_accel,minimum_cruise_ratio,square_corner_velocity"
-            "&cyl_probe_scan=a_speed,a_accel"
+            "&cyl_probe_scan=a_speed,a_accel,radius"
         )["status"]
         config = status["configfile"]["settings"]
         head = status["toolhead"]
@@ -72,7 +72,8 @@ class Moonraker:
         rotary_name = config.get("cyl_probe_scan",{}).get("rotary_stepper","rotary")
         rotary = dict(fields("manual_stepper "+rotary_name,"position_min position_max accel"),
                       limit_velocity=scanner["a_speed"],
-                      limit_accel=scanner["a_accel"])
+                      limit_accel=scanner["a_accel"],
+                      surface_radius_max=scanner["radius"])
         extruder = fields("extruder","nozzle_diameter filament_diameter max_extrude_cross_section "
                          "max_extrude_only_distance max_extrude_only_velocity max_extrude_only_accel "
                          "instantaneous_corner_velocity min_extrude_temp max_temp")
@@ -177,7 +178,8 @@ class PreviewServer(ThreadingHTTPServer):
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
-            gcode = compile_job(job,model,limits,process=process,source_name=name)
+            gcode = compile_job(job,model,limits,process=process,source_name=name,
+                                rotary_radius=rotary["radius"])
             data = preview_data(gcode,model)
             summary = data["summary"]
             preview = gzip.compress(html_from_data(data).encode(),compresslevel=1)

@@ -38,7 +38,7 @@ class FakeMoonraker:
         return self.scan
 
     def rotary_limits(self):
-        return {"a_speed":60.,"a_accel":1200.,"print_accel_override":True}
+        return {"a_speed":60.,"a_accel":1200.,"radius":60.,"print_accel_override":True}
 
     def upload(self, filename, gcode):
         self.uploaded.append((filename,gcode))

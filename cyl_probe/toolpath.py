@@ -265,28 +265,37 @@ def split_collar(p, q):
     return [q]
 
 
-def subdivide(crown, p, q, h, bead_h, start=None):
-    """Split at the collar and refine only where the machine interpolation
-    would depart from the calibrated path. Not a collision proof."""
+def subdivide(crown, p, q, h, bead_h, start=None, *, rotary_radius=None):
+    """Split at the collar and refine for interpolation and Klipper limits."""
     v0 = crown.point(*p,h) if start is None else start
     for end in split_collar(p, q):
         v1 = crown.point(*end,h)
-        yield from _refine(crown,p,end,h,bead_h,0,v0,v1)
+        yield from _refine(crown,p,end,h,bead_h,0,v0,v1,rotary_radius)
         v0 = v1
         p = end
 
 
-def _refine(crown, p, q, h, bead_h, depth, v0, v1, length=None):
+def _refine(crown, p, q, h, bead_h, depth, v0, v1, rotary_radius):
+    length = surface_length(crown.model,p,q,bead_h)
+    outside_envelope = False
+    if rotary_radius is not None:
+        # Match the running scanner's CYL_G1 guard using emitted coordinates.
+        start, end = np.round(v0,6), np.round(v1,6)
+        envelope = (math.dist(start[:3],end[:3])
+                    + rotary_radius*math.radians(abs(end[3]-start[3])))
+        outside_envelope = length > envelope + max(.05,envelope*.001) - .0001
     midpoint = tuple((a+b)/2 for a,b in zip(p,q))
     vm = crown.point(*midpoint,h)
     error = np.abs(vm-(v0+v1)/2)
-    if np.max(error[:3]) > .02 or error[3] > .02:
+    if outside_envelope or np.max(error[:3]) > .02 or error[3] > .02:
         if depth >= 12:
+            if outside_envelope:
+                raise ValueError("Cannot fit deposition within Klipper’s rotary envelope")
             raise ValueError("cannot meet transform interpolation tolerance")
-        yield from _refine(crown,p,midpoint,h,bead_h,depth+1,v0,vm)
-        yield from _refine(crown,midpoint,q,h,bead_h,depth+1,vm,v1)
+        yield from _refine(crown,p,midpoint,h,bead_h,depth+1,v0,vm,rotary_radius)
+        yield from _refine(crown,midpoint,q,h,bead_h,depth+1,vm,v1,rotary_radius)
     else:
-        yield v1, surface_length(crown.model,p,q,bead_h) if length is None else length
+        yield v1, length
 
 
 def design_radius_error(job, model):
@@ -395,10 +404,12 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
 
 
 def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
-                source_name=None):
+                source_name=None, rotary_radius=None):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
+    if rotary_radius is not None:
+        rotary_radius = number(rotary_radius, "Klipper rotary radius", .01)
     z_offset = number(process.z_offset, "Z offset", -10, 10)
     anchor_overtravel = number(
         process.first_layer_anchor_overtravel, "first-layer anchor overtravel", 0, 90)
@@ -710,7 +721,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
         endpoint = start
         for p,q in zip(path,path[1:]):
-            for target,length in subdivide(crown,p,q,nozzle_h,bead_h,endpoint):
+            for target,length in subdivide(
+                    crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius):
                 endpoint = target
                 if length <= 1e-10:
                     continue

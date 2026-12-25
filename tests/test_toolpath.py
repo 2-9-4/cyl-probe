@@ -328,6 +328,27 @@ def test_straight_crown_ring_is_not_split_into_short_stop_start_moves():
         2*math.pi*(model.radius(30-COLLAR)+.1)*375/360,rel=1e-8)
 
 
+def test_rotary_envelope_splits_ring_and_preserves_deposition():
+    job = job_from_dict(document(layers=1))
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    original = parse_gcode(compile_job(job,model,limits),model)
+    bounded = parse_gcode(compile_job(job,model,limits,rotary_radius=58.),model)
+    printed = [(previous,record) for previous,record in zip(bounded,bounded[1:])
+               if record.kind == "print"]
+    assert len(printed) > 1
+    for previous,record in printed:
+        bound = (math.dist(previous.axes[:3],record.axes[:3])
+                 + 58.*math.radians(abs(record.axes[3]-previous.axes[3])))
+        assert record.surface_distance <= bound + max(.05,bound*.001)
+    reference = next(record for record in original if record.kind == "print")
+    assert printed[-1][1].axes == reference.axes
+    assert sum(record.surface_distance for _,record in printed) == pytest.approx(
+        reference.surface_distance)
+    assert sum(record.extrusion for _,record in printed) == pytest.approx(
+        reference.extrusion, abs=2e-5)
+
+
 def test_preview_samples_full_rotary_move_instead_of_drawing_its_endpoint_chord():
     doc = document([[[30,0],[30,360]]],1)
     doc["print"]["anchor_ring_width_mm"] = 2
