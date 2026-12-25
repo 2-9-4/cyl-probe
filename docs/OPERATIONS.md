@@ -78,8 +78,9 @@ Current slicer behavior includes:
 - The page starts with 80 mm/s surface
   and first-layer speeds, 80 mm/s XY, 30 mm/s Z, 600 degrees/second A and A
   travel, 0.98 flow, zero first-layer anchor overtravel, and optimized
-  stroke order. Layer count, layer height, bead width, and cuff width still
-  come from the selected file. Cuff anchoring defaults to one bead width.
+  stroke order. Layer count, layer height, bead width and cuff width default to file values.
+  See [continuous paths and release tests](ROTARY_TOOLPATH.md#continuous-paths-and-release-tests)
+  for the single-wall override, spiral cuffs, gap and flow controls. Cuff anchoring defaults to one bead width.
 - A junction speed stays blank for the 10 degrees/second default. Rotary
   acceleration remains bounded by the currently registered Klipper limit.
 - Z offset translates every generated machine Z coordinate, including the

@@ -16,6 +16,10 @@ PAGE = """<!doctype html>
   fieldset { min-width: 0; border: 0; padding: 0; margin: 0 0 16px; }
   fieldset:last-of-type { margin-bottom: 0; }
   legend { font-weight: 700; padding: 0; margin-bottom: 10px; }
+  fieldset p { font-size: .9rem; color: #36566b; line-height: 1.5; }
+  .mode { background: #eef7f7; padding: 14px; border-radius: 8px; }
+  input:disabled { background: #edf1f4; color: #647988; }
+  #vaseNote { font-weight: 600; color: #843e00; }
   .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(162px, 1fr)); gap: 12px; }
   input { max-width: 100%; font: inherit; }
   input[type=number] { width: 100%; padding: 7px 9px; border: 1px solid #a9bfcd; border-radius: 6px; }
@@ -46,6 +50,23 @@ PAGE = """<!doctype html>
           </label>
           <button id="compileButton">Build preview</button>
         </fieldset>
+        <fieldset class="mode">
+          <legend>Path continuity</legend>
+          <div class="settings">
+            <label class="check"><input name="uniform_speed" type="checkbox" checked> Hold one surface speed per stroke</label>
+            <label class="check"><input name="spiral_cuffs" type="checkbox"> Spiral cuffs</label>
+            <label>Cuff width (mm)<input name="cuff_width_mm" type="number" min="0" max="115" step="any" placeholder="From file"></label>
+          </div>
+          <p>Spiral cuffs keep the artwork and wind each end band in one pass. Use bands at least two beads wide with zero overtravel. Each rim varies by up to one turn of pitch.</p>
+          <label class="check"><input id="vase" type="checkbox"> Replace artwork and cuffs with one helical wall</label>
+          <div id="vasePanel" hidden>
+            <p id="vaseNote">Uses only the file’s axial extent and surface dimensions, with one radial layer. Pitch wider than the bead leaves openings. Check the full A range and end clearance.</p>
+            <div class="settings">
+              <label>Axial pitch per turn (mm)<input name="vase_pitch_mm" type="number" min="0.05" max="230" step="any" placeholder="Required" required disabled></label>
+              <label>Length from narrow end (mm)<input name="vase_length_mm" type="number" min="0.05" max="230" step="any" placeholder="Full design length" disabled></label>
+            </div>
+          </div>
+        </fieldset>
         <fieldset>
           <legend>Speed and layers</legend>
           <div class="settings">
@@ -72,10 +93,19 @@ PAGE = """<!doctype html>
           </details>
         </fieldset>
         <fieldset>
+          <legend>First layer and release</legend>
+          <div class="settings">
+            <label>First layer height (mm)<input name="first_layer_height" type="number" min="0.05" max="1" step="any" placeholder="Layer height"></label>
+            <label>First layer flow ratio<input name="first_layer_flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Filament flow ratio"></label>
+            <label>Extra radial gap (mm)<input name="release_gap_mm" type="number" min="0" max="0.3" step="any" value="0"></label>
+            <label>Crown tolerance (mm)<input name="crown_tolerance_mm" type="number" min="0.002" max="0.02" step="any" value="0.01"></label>
+          </div>
+          <p>Height sets bead volume. Extra gap lifts the whole shell radially without adding bead thickness. It adds to any machine Z offset. Excess gap or low flow can lose adhesion. Test one change at a time on a short sample.</p>
+        </fieldset>
+        <fieldset>
           <legend>Flow and part cooling</legend>
           <div class="settings">
             <label>Filament flow ratio<input name="flow_ratio" type="number" min="0.01" max="2" step="any" value="0.98"></label>
-            <label>Flow (%)<input name="flow_percent" type="number" min="1" max="200" step="any" placeholder="100"></label>
             <label>Max volumetric flow (mm³/s)<input name="max_flow" type="number" min="0.01" max="100" step="any" placeholder="No cap"></label>
             <label>First-layer fan (%)<input name="first_layer_fan" type="number" min="0" max="100" step="any" placeholder="Later-layer fan"></label>
             <label>Later-layer fan (%)<input name="fan" type="number" min="0" max="100" step="any" placeholder="Off if first layer set"></label>
@@ -87,6 +117,8 @@ PAGE = """<!doctype html>
             <label class="check"><input name="optimize_order" type="checkbox" checked> Optimize stroke order and ring seams</label>
             <label class="check"><input name="alternate_path_orientation" type="checkbox"> Alternate theta wraps and axial strokes (legacy files)</label>
             <label class="check"><input name="preserve_axial_position" type="checkbox"> Keep the file's axial position</label>
+            <label>Retract (mm)<input name="retract_mm" type="number" min="0" max="5" step="any" placeholder="Printer default"></label>
+            <label>Retract and prime (mm/s)<input name="retract_speed" type="number" min="0.1" max="50" step="any" placeholder="Printer default"></label>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
             <label>No Z hop for travels under (mm)<input name="no_hop_under_mm" type="number" min="0" max="100" step="any" value="8"></label>
           </div>
@@ -99,6 +131,7 @@ PAGE = """<!doctype html>
   </section>
   <section id="result" hidden>
     <dl class="metrics" id="metrics"></dl>
+    <p id="mode"></p>
     <p id="placement"></p>
     <p id="timingNote">Feed-only time excludes acceleration, heating and setup.</p>
     <div class="controls">
@@ -127,6 +160,20 @@ const el = id => document.getElementById(id);
 let job = null;
 let busy = false;
 
+function updateMode() {
+  const vase = el("vase").checked;
+  const fields = el("compile").elements;
+  el("vasePanel").hidden = !vase;
+  fields.namedItem("vase_pitch_mm").disabled = !vase;
+  fields.namedItem("vase_length_mm").disabled = !vase;
+  for (const key of ["layers", "spiral_cuffs", "cuff_width_mm", "cuff_anchor_distance_mm",
+                     "anchor_overtravel_deg", "alternate_path_orientation"]) {
+    fields.namedItem(key).disabled = vase;
+  }
+}
+el("vase").addEventListener("change", updateMode);
+updateMode();
+
 function showProfile(p) {
   const details = p.points === undefined ? "" :
       ` · ${p.points} points · ${p.rms_mm.toFixed(3)} mm RMS · transition X ${p.transition_x_mm.toFixed(3)} mm`;
@@ -152,7 +199,12 @@ function showMetrics(data) {
     ["Feed-only estimate", duration(t.seconds)], ["Deposition", duration(t.deposition_seconds)],
     ["Z travel", duration(t.z_travel_seconds)], ["XY travel", duration(t.xy_travel_seconds)],
     ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
-    ["Surface path", `${(data.summary.chord_length_mm / 1000).toFixed(1)} m`],
+    ["Surface path", `${(data.summary.surface_length_mm / 1000).toFixed(2)} m`],
+    ["Deposition runs", data.summary.deposition_runs.toLocaleString()],
+    ["Commanded surface speed", `${data.summary.commanded_min_mm_s.toFixed(1)}–${data.summary.commanded_max_mm_s.toFixed(1)} mm/s`],
+    ["First layer radial height before Z offset", `${data.first_layer_radial_mm.toFixed(3)} mm`],
+    ["Z speed limit", `${data.effective_z_speed_mm_s} mm/s`],
+    ["A range", `${data.summary.a_min.toFixed(1)}° to ${data.summary.a_max.toFixed(1)}°`],
     ["Z lifts / largest", `${t.z_lifts} / ${t.largest_lift_mm.toFixed(2)} mm`],
     ["A speed limits (print / travel)", `${data.effective_a_speed_deg_s} / ${data.effective_a_travel_speed_deg_s} °/s`],
     ["Rotary acceleration", data.a_accel_deg_s2 == null ? "Klipper default" : `${data.a_accel_deg_s2.toFixed(0)} °/s²`],
@@ -201,6 +253,10 @@ el("compile").addEventListener("submit", async event => {
     job = "/jobs/" + data.job;
     showProfile(data.profile);
     showMetrics(data);
+    el("mode").textContent = data.vase_pitch_mm == null ?
+      `Artwork · ${data.summary.layers} layer(s)` :
+      `Single helical wall · ${data.vase_pitch_mm} mm per turn · artwork and cuffs replaced` +
+      (data.vase_pitch_mm > data.bead_width_mm ? " · Open winding, pitch exceeds bead width" : "");
     const placement = data.axial_placement;
     const shift = placement.shift ? ` · shifted ${placement.shift.toFixed(2)} mm to fit the measured taper` : "";
     el("placement").textContent = `Axial placement from the large end · ${placement.start.toFixed(2)}–${placement.end.toFixed(2)} mm${shift}`;

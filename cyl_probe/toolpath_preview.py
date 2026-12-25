@@ -189,6 +189,15 @@ def preview_data(text,model):
     )
     # Chord estimate only, avoids implying exact planner timing.
     print_distance = float(np.linalg.norm(np.diff(material,axis=0)[printing],axis=1).sum())
+    # A full rotary turn has a zero-length endpoint chord. Use the compiler's
+    # integrated lengths when every deposition record carries one.
+    lengths = np.array([r.surface_distance for r in records if r.kind=="print"],dtype=float)
+    surface = {}
+    if np.isfinite(lengths).all():
+        rates = lengths/seconds[printing]
+        surface = dict(surface_length_mm=round(float(lengths.sum()),3),
+                       commanded_min_mm_s=float(rates.min()),commanded_max_mm_s=float(rates.max()))
+    starts = printing & np.r_[True,~printing[:-1]]
 
     def packed(values):
         rounded = np.round(values,4).astype("<f4",copy=False)
@@ -204,6 +213,7 @@ def preview_data(text,model):
         feeds=packed(np.fromiter((r.feed for r in records),dtype=np.float64)),
         radius=[float(model.radius(-15)),float(model.radius(215))],
         summary=dict(moves=len(records), layers=records[-1].layer, timing=timing,
+                     deposition_runs=int(starts.sum()),**surface,
                      filament_mm=round(filament,3), chord_length_mm=round(print_distance,3),
                      xyz_min=np.min(xyz,axis=0).tolist(),xyz_max=np.max(xyz,axis=0).tolist(),
                      a_min=float(np.min(physical[:,3])),a_max=float(np.max(physical[:,3]))))
@@ -348,7 +358,7 @@ el('play').onclick=()=>{
 };
 const s=d.summary;
 const minutes=seconds=>(seconds/60).toFixed(1)+' min';
-el('stats').textContent='Layers: '+s.layers+' | Moves: '+s.moves+' | Deposition filament: '+s.filament_mm+' mm | Chord-estimated deposition length: '+s.chord_length_mm+' mm\nXYZ range: '+s.xyz_min.map(v=>v.toFixed(3)).join(', ')+' → '+s.xyz_max.map(v=>v.toFixed(3)).join(', ')+' mm\nA range: '+s.a_min.toFixed(3)+' → '+s.a_max.toFixed(3)+'° (unwrapped)';
+el('stats').textContent='Layers: '+s.layers+' | Moves: '+s.moves+' | Deposition filament: '+s.filament_mm+' mm | '+(s.surface_length_mm == null ? 'Chord estimate '+s.chord_length_mm : 'Surface length '+s.surface_length_mm)+' mm\nXYZ range: '+s.xyz_min.map(v=>v.toFixed(3)).join(', ')+' → '+s.xyz_max.map(v=>v.toFixed(3)).join(', ')+' mm\nA range: '+s.a_min.toFixed(3)+' → '+s.a_max.toFixed(3)+'° (unwrapped)';
 el('stats').textContent+='\nFeed-only time: '+minutes(s.timing.seconds)+' · deposition '+minutes(s.timing.deposition_seconds)+' · Z travel '+minutes(s.timing.z_travel_seconds)+' · XY travel '+minutes(s.timing.xy_travel_seconds)+' · rotary travel '+minutes(s.timing.a_travel_seconds)+' · retract/prime '+minutes(s.timing.retract_prime_seconds);
 el('stats').textContent+='\nZ travel: '+s.timing.z_travel_mm.toFixed(1)+' mm · '+s.timing.z_lifts+' lifts · largest '+s.timing.largest_lift_mm.toFixed(2)+' mm';
 draw();

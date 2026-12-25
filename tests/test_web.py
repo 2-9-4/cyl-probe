@@ -143,6 +143,17 @@ def test_preview_and_upload_with_latest_scan(tmp_path, monkeypatch):
             with urlopen(job_url+"/download") as response:
                 gcode = response.read()
             assert all(line.startswith(b";") for line in gcode.splitlines())
+            vase = dict(vase_pitch_mm=.4,vase_length_mm=12.,first_layer_flow_ratio=.9,
+                        release_gap_mm=.025,first_layer_height=.22,uniform_speed=True)
+            with urlopen(Request(base+"/api/compile",data=job,
+                         headers={**headers,"X-Print-Options":json.dumps(vase)})) as response:
+                wall = json.load(response)
+            assert wall["vase_pitch_mm"] == .4
+            assert wall["axial_placement"]["end"]-wall["axial_placement"]["start"] == pytest.approx(12.)
+            assert wall["summary"]["deposition_runs"] == wall["summary"]["layers"] == 1
+            assert wall["first_layer_radial_mm"] == pytest.approx(.245)
+            assert wall["summary"]["surface_length_mm"]>6000
+            assert not moonraker.uploaded
             with urlopen(Request(job_url+"/upload",data=b"",headers=headers)) as response:
                 assert json.load(response)["path"].startswith("cyl-probe-dry-runs/grid-")
             assert moonraker.uploaded[0][1] == gcode
@@ -191,3 +202,24 @@ def test_print_options_caps_print_and_travel_at_running_rotary_limit():
     _, updated, process = print_options(
         job, limits, {"a_speed":100, "a_travel_speed":110}, default_a_speed=90)
     assert updated.a_speed == process.a_travel_speed == 90
+
+
+def test_web_controls_respect_machine_caps_and_validate_first_layer():
+    job = job_from_dict(read_object(EXAMPLES/"grid.cylpath.json"))
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    options = dict(spiral_cuffs=True,cuff_width_mm=3.,retract_mm=.25,retract_speed=30.,
+                   surface_speed=110,xy_speed=160,z_speed=30,first_layer_speed=120,
+                   uniform_speed=True,first_layer_height=.24,first_layer_flow_ratio=.92,
+                   crown_tolerance_mm=.006,release_gap_mm=.02)
+    updated,lim,proc = print_options(job,limits,options,
+                                     printer=dict(max_velocity=100,max_z_velocity=10))
+    assert updated.speed == lim.xyz_speed == proc.first_layer_speed == 100
+    assert lim.z_speed == 10 and lim.retract == .25 and lim.retract_speed == 30
+    assert proc.first_layer_height == .24 and proc.first_layer_flow == .92
+    assert proc.spiral_cuffs and proc.uniform_speed and updated.anchor_ring_width == 3.
+    assert proc.crown_tolerance == .006 and proc.release_gap == .02
+    for invalid in (dict(uniform_speed=1),dict(spiral_cuffs="on"),dict(first_layer_height=.5),
+                    dict(release_gap_mm=-.01),dict(first_layer_flow_ratio=float("nan")),
+                    dict(cuff_width_mm=110),dict(retract_mm=-1),dict(vase_pitch_mm=0)):
+        with pytest.raises(ValueError):
+            print_options(job,limits,invalid)

@@ -410,3 +410,36 @@ Timing excludes initial staging, acceleration, communication, probing
 overhead and pauses. The existing high trigger bound is just 0.038 mm
 below clearance. Review the physical sweep and capped approach at the
 collar before any scan. No motion or live G-code was used for this replay.
+
+## Continuous deposition and release controls (2026-12-25)
+
+Offline replay used the latest completed fit, a numeric snapshot of the
+running printer limits, and Klipper `9ef7a5b018ce7e5c35ea1a5f25ffe332d9bf9247`.
+No job was uploaded or started. The inputs used for comparisons below are
+experiments, not qualified printer settings.
+
+- A linear helix from S=145 to S=185 over 100 turns at 0.2 mm nozzle
+  height exposed a midpoint sampling error. The old transform accepted
+  one move. Sampling the interpolated XYZA path at 2° intervals or
+  finer gave 0.0366 mm peak radial error against the same fitted model.
+  The new default emitted 400 moves with a 0.0053 mm peak. This measures
+  interpolation against the model only.
+- With the two-layer moiré A file, 0.44 mm bead, 0.21 mm first height,
+  0.20 mm later height, 0.94 and 0.98 flow, 0.03 mm extra gap and
+  80/120 mm/s requested speeds, separate rings gave 263 deposition runs.
+  Spiral cuffs gave 211. Each of four cuffs ran 12 turns without an
+  internal retract. The main clipped artwork spiral ran 92.894 turns,
+  with a planned fifth percentile of 80 mm/s and 10 interior moves below
+  90% of target. Clipping also left six shorter artwork fragments on
+  that layer. Native lookahead accepted both versions.
+- A single-wall preview at 0.40 mm pitch and 20.44 mm length on the same
+  frustum produced one 50-turn run. The native audit found no rejections,
+  zero interior moves below 90% of target and 80.0 mm/s at both the fifth
+  and 95th percentiles. A local Firefox check covered mode switching,
+  preview metrics, native estimate and invalidation after editing.
+  The full 190 mm design at this pitch would exceed the available
+  one-direction travel from the indexed start. A wider 0.80 mm pitch
+  produced 236.95 continuous turns but leaves openings at this bead width.
+
+Actual tracking, contact, adhesion, release and clearance need physical
+verification. No heater, homing, print, probing or motion command was sent.

@@ -644,3 +644,133 @@ def test_tapered_spiral_holds_one_surface_feed_through_rotary_speed_limit(direct
     assert sum(record.extrusion for record in records if record.kind=="print") == pytest.approx(
         sum(record.extrusion for record in parse_gcode(
             compiled(doc, model, example_limits())[0], model) if record.kind=="print"))
+
+
+def test_first_layer_gap_height_flow_and_later_spacing():
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    process = Process(flow=.97,first_layer_flow=.89,first_layer_height=.24,
+                      release_gap=.035,max_flow=1.25)
+    text = compile_job(job_from_dict(document()),model,limits,process=process)
+    records = parse_gcode(text,model)
+    assert records[0].axes[2] == records[-1].axes[2] == limits.safe_z
+    metadata = json.loads(header_metadata(text)[1].split("=",1)[1])
+    assert metadata["process"]["first_layer_flow_ratio"] == .89
+    assert metadata["process"]["release_gap_mm"] == .035
+    radius = model.radius(15)
+    for layer,h,top,ratio in [(1,.24,.275,.89),(2,.2,.475,.97)]:
+        run = [r for r in records if r.layer==layer and r.kind=="print"]
+        assert all(r.axes[2]==pytest.approx(75+radius+top) for r in run)
+        length = 2*math.pi*(radius+top-h/2)
+        assert sum(r.surface_distance for r in run) == pytest.approx(length)
+        volume = sum(r.extrusion for r in run)*math.pi*(limits.filament/2)**2
+        assert volume == pytest.approx(length*(h*(.44-h)+math.pi*(h/2)**2)*ratio)
+    summary = preview_data(text,model)["summary"]
+    assert summary["timing"]["peak_deposition_filament_mm_s"]*math.pi*.875**2 == pytest.approx(1.25)
+    assert summary["surface_length_mm"] == pytest.approx(
+        sum(r.surface_distance or 0 for r in records),abs=.001)
+    assert summary["deposition_runs"] == 2
+    # Height and radial gap both count toward the clearance envelope.
+    low = limits_from_dict(dict(example_limits(),safe_z_mm=136.45))
+    with pytest.raises(ValueError,match="swept envelope"):
+        compile_job(job_from_dict(document()),model,low,process=process)
+
+
+@pytest.mark.parametrize("process",[
+    Process(first_layer_height=.45),Process(first_layer_flow=0),
+    Process(release_gap=-.01),Process(crown_tolerance=float('nan')),
+    Process(spiral_cuffs=True),Process(vase_length=4),Process(vase_pitch=.2),
+    Process(vase_pitch=1,first_layer_anchor_overtravel=5),
+    Process(vase_pitch=1,spiral_cuffs=True),Process(uniform_speed="yes"),
+])
+def test_invalid_new_controls_fail_closed(process):
+    with pytest.raises(ValueError):
+        compile_job(job_from_dict(document()),concentric(),limits_from_dict(example_limits()),
+                    process=process)
+
+
+@pytest.mark.parametrize("direction",[-1,1])
+def test_single_helical_wall_replaces_multilayer_artwork(direction):
+    from cyl_probe.print_export import executable_gcode
+    model = Model(115,concentric().p,direction)
+    doc = document([[[15,45],[215,45]],[[100,0],[100,360]]],layers=4)
+    doc["print"].update(first_layer="axial_lines",other_layers="alternate",anchor_ring_width_mm=5)
+    limits = example_limits()
+    if direction < 0:
+        limits["x"] = [-400,0]
+    text = compile_job(job_from_dict(doc),model,limits_from_dict(limits),
+                       process=Process(vase_pitch=.4,vase_length=20.44,optimize_order=True))
+    records = parse_gcode(text,model)
+    print_ids = [i for i,r in enumerate(records) if r.kind=="print"]
+    assert print_ids == list(range(print_ids[0],print_ids[-1]+1))
+    assert all(r.layer==1 for r in records)
+    first,last = records[print_ids[0]-1],records[print_ids[-1]]
+    assert abs(first.axes[3]-last.axes[3]) == pytest.approx(50*360.)
+    s = Crown(model).material([first.axes,last.axes])[:,0]
+    assert sorted(s) == pytest.approx([194.78,214.78])
+    assert preview_data(text,model)["summary"]["deposition_runs"] == 1
+    output = executable_gcode(text,model,210,0,later_hotend=200)
+    assert "G92" not in output and "M104 S200" not in output
+    assert output.count("CYL_G1 ") == len(print_ids)
+
+
+def test_spiral_cuffs_are_two_runs_before_artwork():
+    model = concentric()
+    doc = document([[[15,30],[215,30]]],layers=1)
+    doc["print"]["anchor_ring_width_mm"] = 5.
+    limits = limits_from_dict(example_limits())
+    job = job_from_dict(doc)
+    text = compile_job(job,model,limits,process=Process(spiral_cuffs=True))
+    records = parse_gcode(text,model)
+    runs = []
+    for prev,r in zip(records,records[1:]):
+        if r.kind=="print":
+            if prev.kind!="print":
+                runs.append([prev.axes])
+            runs[-1].append(r.axes)
+    assert len(runs)==3
+    for run,bounds in zip(runs,[(15.22,19.78),(210.22,214.78)]):
+        assert sorted(Crown(model).material(run)[[0,-1],0]) == pytest.approx(bounds)
+        delta = np.diff(np.array(run)[:,3])
+        assert abs(sum(delta)) == pytest.approx(12*360)
+        assert np.all(delta*delta[0]>0)
+    assert sorted(Crown(model).material(runs[-1])[[0,-1],0]) == pytest.approx([19.56,210.44])
+    with pytest.raises(ValueError,match="zero overtravel"):
+        compile_job(job,model,limits,process=Process(spiral_cuffs=True,first_layer_anchor_overtravel=1))
+
+
+def test_even_turns_preserve_eccentric_crown_and_bound_taper_rate():
+    from cyl_probe.toolpath import subdivide
+    model = concentric()
+    model.p[6] = .25
+    crown = Crown(model)
+    start,end = (25.,0.),(200.,720.)
+    prev = crown.point(*start,.2)
+    pieces = list(subdivide(crown,start,end,.2,.1,tolerance=.005))
+    assert len(pieces)>8
+    for axes,length in pieces:
+        phi = (prev[3]+axes[3])/2
+        s = start[0]+(end[0]-start[0])*phi/720
+        assert np.max(np.abs(crown.point(s,phi,.2)-(prev+axes)/2)) <= .005001
+        ds = axes[0]-prev[0]
+        for v in (axes,prev):
+            radius = model.radius(v[0]-model.x)+.1
+            local = math.hypot(ds,ds*model.p[10],radius*math.radians(axes[3]-prev[3]))
+            assert abs(local/length-1) <= .005001
+        prev = axes
+
+
+def test_uniform_speed_handles_short_mixed_stroke_and_axis_caps():
+    from cyl_probe.print_export import executable_gcode
+    doc = document([[[25,0],[26,45],[180,50]]],layers=1)
+    job = job_from_dict(doc)
+    model = concentric()
+    limits = limits_from_dict(dict(example_limits(),a_speed_deg_s=10))
+    def speeds(uniform):
+        text = compile_job(job,model,limits,process=Process(uniform_speed=uniform))
+        return [float(line.rsplit("F=",1)[1])/60
+                for line in executable_gcode(text,model,210,0).splitlines()
+                if line.startswith("CYL_G1 ")]
+    local = speeds(False)
+    assert max(local) > 1.5*min(local)
+    assert speeds(True) == pytest.approx([min(local)]*len(local),abs=1e-5)

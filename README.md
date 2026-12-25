@@ -4,7 +4,16 @@ Experimental rotary mandrel calibration and printing support for a removable Vor
 
 ## Current status
 
-Phase 2: offline calibration, synthetic fixture, dry planning, read-only capture and experimental bounded native Tap scanning. An owner-run 252-point scan passed the geometric diagnostic gates. Independent angular validation, physical repeatability, motion transforms and extrusion are pending. Follow [FIRST_TEST.md](docs/FIRST_TEST.md) before enabling scan motion. Read [design](docs/DESIGN.md), [handoff](AGENTS.md), and [commissioning](docs/COMMISSIONING.md).
+The bounded Tap scanner supports a full 180-point plan, a shorter
+96-point plan and a separate intermediate-angle pass. See the
+[scan controls](docs/RUNTIME_SETUP.md#shorter-calibration) and
+[first hardware test](docs/FIRST_TEST.md) before enabling motion.
+The slicer can preserve LineStudio artwork, wind each cuff continuously
+or generate a [single helical wall](docs/ROTARY_TOOLPATH.md#continuous-paths-and-release-tests).
+The web service can prepare operator-started print files. Calibration,
+clearance, adhesion, release and rotary motion still require physical review.
+See the [design](docs/DESIGN.md), [handoff](AGENTS.md) and
+[commissioning record](docs/COMMISSIONING.md).
 
 ## Geometry
 
@@ -63,9 +72,9 @@ See [ROTARY_TOOLPATH.md](docs/ROTARY_TOOLPATH.md). Compile LineStudio
 explicit limits, then inspect the reconstructed material/machine G-code
 paths in a standalone HTML viewer. Supports repeated radial layers,
 unwrapped winding and skew/eccentricity-aware crown mapping.
-**The generated G-code is fully commented out; printing is not enabled.**
+**Offline compilation produces fully commented G-code.**
 The compiler now preserves straight crown contours as long moves, refines
-curved transforms against a 0.02 mm / 0.02° midpoint tolerance, and records
+curved transforms against a 0.01 mm / 0.02° default midpoint tolerance, and records
 surface distance so the native planner audit can report per-move and
 time-weighted instantaneous surface/flow rates. Rotary acceleration can be
 lowered per job within the registered Klipper limit.
@@ -75,3 +84,5 @@ lowered per job within the registered Klipper limit.
 The [preview service](docs/ROTARY_TOOLPATH.md#pi-hosted-preview) accepts a
 `.cylpath.json` file and uses the latest accepted completed scan. Inspect
 the preview, then download the commented G-code or upload it to Moonraker.
+The separate printable upload checks the current profile and native planner,
+and stores an executable job for manual start. Neither upload starts a print.

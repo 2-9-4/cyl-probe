@@ -165,6 +165,14 @@ class Process:
     z_offset: float = 0.0
     first_layer_anchor_overtravel: float = 0.0
     cuff_anchor_distance: float | None = None
+    first_layer_height: float | None = None
+    first_layer_flow: float | None = None
+    release_gap: float = 0.
+    crown_tolerance: float = .01
+    uniform_speed: bool = False
+    spiral_cuffs: bool = False
+    vase_pitch: float | None = None
+    vase_length: float | None = None
 
 
 def limits_from_dict(doc):
@@ -208,6 +216,7 @@ class Crown:
         self.radial_binormal = tuple(map(float,self.b))
         self.vertical_x, _, self.vertical_z = self.vertical.tolist()
         self.radius, self.taper = model.p[9:11].tolist()
+        self.angular_interval = 90. if np.any(model.p[5:9]) else 360.
 
     def point(self, s, phi, h):
         phi_rad = math.radians(phi % 360)
@@ -265,17 +274,24 @@ def split_collar(p, q):
     return [q]
 
 
-def subdivide(crown, p, q, h, bead_h, start=None, *, rotary_radius=None):
+def subdivide(crown, p, q, h, bead_h, start=None, *, rotary_radius=None,
+              tolerance=.01):
     """Split at the collar and refine for interpolation and Klipper limits."""
     v0 = crown.point(*p,h) if start is None else start
     for end in split_collar(p, q):
-        v1 = crown.point(*end,h)
-        yield from _refine(crown,p,end,h,bead_h,0,v0,v1,rotary_radius)
-        v0 = v1
-        p = end
+        # Sampling only endpoints and midpoint can miss *all* runout on
+        # an even number of turns. Seed angular intervals before refinement.
+        count = max(1, math.ceil(abs(end[1]-p[1])/crown.angular_interval))
+        origin = p
+        for i in range(1,count+1):
+            target = end if i == count else tuple(
+                a+(b-a)*i/count for a,b in zip(origin,end))
+            v1 = crown.point(*target,h)
+            yield from _refine(crown,p,target,h,bead_h,0,v0,v1,rotary_radius,tolerance)
+            p,v0 = target,v1
 
 
-def _refine(crown, p, q, h, bead_h, depth, v0, v1, rotary_radius):
+def _refine(crown, p, q, h, bead_h, depth, v0, v1, rotary_radius,tolerance):
     length = surface_length(crown.model,p,q,bead_h)
     outside_envelope = False
     if rotary_radius is not None:
@@ -287,13 +303,26 @@ def _refine(crown, p, q, h, bead_h, depth, v0, v1, rotary_radius):
     midpoint = tuple((a+b)/2 for a,b in zip(p,q))
     vm = crown.point(*midpoint,h)
     error = np.abs(vm-(v0+v1)/2)
-    if outside_envelope or np.max(error[:3]) > .02 or error[3] > .02:
+    # Linear machine interpolation gives constant dS/dt and dA/dt, but a
+    # changing radius changes material speed and E per mm within the move.
+    # On each side of the collar the metric is monotone along this segment.
+    varying_rate = False
+    if p[0] != q[0] and p[1] != q[1] and max(p[0],q[0]) > COLLAR:
+        ds = q[0]-p[0]
+        da = math.radians(q[1]-p[1])
+        for s in (p[0],q[0]):
+            r = crown.radius-crown.taper*(s-COLLAR)+bead_h
+            local = math.hypot(ds,crown.taper*ds,r*da)
+            if abs(local-length) > .005*length:
+                varying_rate = True
+                break
+    if outside_envelope or varying_rate or np.max(error[:3]) > tolerance or error[3] > .02:
         if depth >= 12:
             if outside_envelope:
                 raise ValueError("Cannot fit deposition within Klipper’s rotary envelope")
             raise ValueError("cannot meet transform interpolation tolerance")
-        yield from _refine(crown,p,midpoint,h,bead_h,depth+1,v0,vm,rotary_radius)
-        yield from _refine(crown,midpoint,q,h,bead_h,depth+1,vm,v1,rotary_radius)
+        yield from _refine(crown,p,midpoint,h,bead_h,depth+1,v0,vm,rotary_radius,tolerance)
+        yield from _refine(crown,midpoint,q,h,bead_h,depth+1,vm,v1,rotary_radius,tolerance)
     else:
         yield v1, length
 
@@ -360,6 +389,14 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
         },
         "process": {
             "flow_ratio": process.flow,
+            "first_layer_flow_ratio": process.first_layer_flow,
+            "first_layer_height_mm": process.first_layer_height,
+            "release_gap_mm": process.release_gap,
+            "crown_tolerance_mm": process.crown_tolerance,
+            "uniform_speed": process.uniform_speed,
+            "spiral_cuffs": process.spiral_cuffs,
+            "vase_pitch_mm": process.vase_pitch,
+            "vase_length_mm": process.vase_length,
             "max_flow_mm3_s": process.max_flow,
             "first_layer_speed_mm_s": process.first_layer_speed or job.speed,
             "first_layer_fan_percent": process.first_layer_fan,
@@ -403,6 +440,23 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
     }
 
 
+def vase_job(job, pitch, length=None):
+    """One helical wall across the design extent, with no end rings."""
+    pitch = number(pitch,"vase pitch",.05,LENGTH)
+    if length is not None:
+        span = job.end-job.start
+        length = number(length,"vase length",job.width,span+1e-8)
+        length = min(length,span)
+        job = replace(job,start=job.end-length,r0=job.r1+(job.r0-job.r1)*length/span)
+    first,last = job.start+job.width/2,job.end-job.width/2
+    if last-first < pitch:
+        raise ValueError("Vase pitch must allow at least one turn inside the bead edges")
+    turns = (last-first)/pitch
+    path = ((first,0.),(last,turns*360.))
+    return replace(job,layers=1,paths=(path,),anchor_ring_width=0.,
+                   layer_pattern="all",first_layer=None,other_layers=None)
+
+
 def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 source_name=None, rotary_radius=None):
     """Return commented G-code. All numeric limits are user declarations,
@@ -413,6 +467,30 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
     z_offset = number(process.z_offset, "Z offset", -10, 10)
     anchor_overtravel = number(
         process.first_layer_anchor_overtravel, "first-layer anchor overtravel", 0, 90)
+    for key in ("spiral_cuffs","uniform_speed"):
+        if type(getattr(process,key)) is not bool:
+            raise ValueError(f"{key} must be true or false")
+    if process.vase_pitch is not None:
+        if process.spiral_cuffs or anchor_overtravel or process.alternate_path_orientation:
+            raise ValueError("Single-wall vase mode requires no cuffs, overtravel or alternation")
+        job = vase_job(job,process.vase_pitch,process.vase_length)
+        room = max(limits.axes[3][1]-limits.initial_a,limits.initial_a-limits.axes[3][0])
+        if job.paths[0][-1][1] > room+360.:
+            raise ValueError("Helix exceeds the A range from the indexed start. "
+                             "Reduce vase length or increase pitch. "
+                             "Pitch wider than the bead leaves openings.")
+    elif process.vase_length is not None:
+        raise ValueError("Vase length requires a vase pitch")
+    if process.spiral_cuffs and (job.anchor_ring_width < 2*job.width or anchor_overtravel):
+        raise ValueError("Spiral cuffs require bands at least two beads wide and zero overtravel")
+    first_height = number(job.height if process.first_layer_height is None
+                          else process.first_layer_height,"first layer height",.05,min(1.,job.width))
+    first_flow = number(process.flow if process.first_layer_flow is None
+                        else process.first_layer_flow,"first layer flow ratio",.01,2.)
+    gap = number(process.release_gap,"release gap",0,.3)
+    tolerance = number(process.crown_tolerance,"crown tolerance",.002,.02)
+    process = replace(process,first_layer_height=first_height,first_layer_flow=first_flow)
+    build_height = gap+first_height+(job.layers-1)*job.height
     if process.cuff_anchor_distance is None:
         cuff_anchor_distance = min(job.width, job.anchor_ring_width) if job.anchor_ring_width else 0.
     else:
@@ -436,7 +514,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
     swept = max(
         float(model.shaft_origin[2] + (model.center+t*model.direction)[0]*model.frame[2,0]
               + np.linalg.norm((model.center+t*model.direction)[1:])
-              + model.radius(t)+job.layers*job.height)
+              + model.radius(t)+build_height)
         for t in (-COLLAR,0,LENGTH-COLLAR)
     )
     swept += z_offset
@@ -444,7 +522,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         raise ValueError("clearance Z must exceed modeled swept envelope plus 1 mm")
     from .toolpath_preview import fingerprint
     from .travel import MandrelSweep, order_paths
-    sweep = MandrelSweep(crown,job.layers*job.height)
+    sweep = MandrelSweep(crown,build_height)
     metadata = _slice_parameters(
         job, model, limits, process, radius_tolerance, z_offset,
         anchor_overtravel, cuff_anchor_distance, a_travel_speed, source_name,
@@ -458,8 +536,6 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
              metadata_line,
              ";DRY G90", ";DRY M83"]
     area = math.pi*(limits.filament/2)**2
-    # Rounded-rectangle bead section (width >= height).
-    bead_area = (job.height*(job.width-job.height)+math.pi*(job.height/2)**2)*process.flow
     prev = None
 
     def emit(v, e, f, layer, kind, surface_distance=None):
@@ -480,7 +556,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         if surface_distance is not None:
             marker += f" surface_mm={surface_distance:.9f}"
         lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",emitted_v))
-                     +f" E{e:.7f} F{f:.6f}"+marker)
+                     +f" E{e:.7f} F{f:.10f}"+marker)
         prev = v.copy()
 
     def travel(v,layer):
@@ -589,6 +665,13 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         lo, hi = start, end
         edge = min(job.width * .5, (hi-lo) * .5)
         first, last = lo + edge, hi - edge
+        if process.spiral_cuffs:
+            # Rounded bead area divided by height is the nominal pitch
+            # for a solid band. Use whole turns to keep the ends in phase.
+            pitch = job.width-height*(1.-math.pi/4.)
+            turns = math.ceil((last-first)/pitch)
+            seam = (layer-1)*math.degrees(job.width/model.radius((lo+hi)/2-COLLAR))
+            return [((first,seam),(last,seam+360.*turns))]
         spacing = job.width * .8
         count = max(1, math.ceil(max(0.0, last-first) / spacing) + 1)
         stations = ([.5 * (first+last)] if count == 1 else
@@ -746,7 +829,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             emitted = np.round(prev,6)
             for p,q in zip(path,path[1:]):
                 for target,length in subdivide(
-                        crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius):
+                        crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius,
+                        tolerance=tolerance):
                     endpoint = target
                     if length <= 1e-10:
                         continue
@@ -769,8 +853,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         winding = path[-1][1]-path[0][1]
         moves = segments()
         uniform_speed = None
-        if abs(winding) > 360. + 1e-6 and all(
-                (q[1]-p[1])*winding >= 0. for p,q in zip(path,path[1:])):
+        if process.uniform_speed or process.vase_pitch is not None or (
+                abs(winding) > 360. + 1e-6 and all(
+                    (q[1]-p[1])*winding >= 0. for p,q in zip(path,path[1:]))):
             # The narrow end needs more A speed for the same material feed.
             # Use the tightest speed limit across the whole continuous spiral.
             moves = list(moves)
@@ -790,8 +875,11 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         if fan is not None:
             pwm = round(fan*255/100)
             lines.append(f";DRY M106 S{pwm} ; layer={layer}")
-        nozzle_h = layer*job.height
-        bead_h = (layer-.5)*job.height
+        height = first_height if layer==1 else job.height
+        flow = first_flow if layer==1 else process.flow
+        nozzle_h = gap+first_height+(layer-1)*job.height
+        bead_h = nozzle_h-height*.5
+        bead_area = (height*(job.width-height)+math.pi*(height/2)**2)*flow
         layer_paths = job.paths
         if job.first_layer is not None:
             selection = layer_selection(layer, job.first_layer, job.other_layers)
@@ -829,7 +917,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         # layer. Order the remaining strokes from the actual cuff endpoint.
         for path in anchor_paths:
             emit_path(path,True,layer,nozzle_h,bead_h)
-        if process.optimize_order and body_paths:
+        if not body_paths and not anchor_paths:
+            raise ValueError(f"layer {layer} has no printable paths after clipping")
+        if process.optimize_order and body_paths and process.vase_pitch is None:
             ordered = order_paths(body_paths,crown,nozzle_h,prev,limits,sweep,
                                   process.travel_margin,a_travel_speed)
         else:

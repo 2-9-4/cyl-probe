@@ -14,10 +14,69 @@ In LineStudio, set **Surface Grid → Theta path** to **Spiral** and enable
 exported `.cylpath.json`. Its angles remain unwrapped through compilation.
 The entire spiral must
 fit the declared A-axis range after a whole-turn offset; the compiler
-rejects it when the range is insufficient. Anchor bands remain separate
-full rings. Check the preview and machine limits before using a long spiral.
+rejects it when the range is insufficient. Anchor bands default to separate
+full rings. The optional spiral setting winds each band in one pass. Check the preview and machine limits before using a long spiral.
 No arbitrary filled solids, variable extrusion width, intersection
 compensation or arbitrary curved toolpaths are generated.
+
+## Continuous paths and release tests
+
+Choose a mode before building the preview.
+
+| Goal | Web controls | Result |
+| --- | --- | --- |
+| Preserve the design | Leave the helical wall unchecked | The file's path selection and radial layers apply. Cuffs still precede the body. |
+| Reduce cuff starts | Enable **Spiral cuffs** and use zero overtravel | Each band becomes a continuous helix. Travel between bands and disconnected artwork remains. |
+| Try a sleeve or short release sample | Check **Replace artwork and cuffs with one helical wall** and enter axial pitch | The file supplies the frustum dimensions. One continuous radial layer replaces all artwork and cuff paths. |
+
+**Cuff width** overrides both end bands. Spiral cuffs require at least two
+bead widths. Their nominal pitch is the rounded bead area divided by bead
+height. The slicer rounds the turn count up to span the band with whole
+turns. Each centerline ends half a bead width from the band limits. Expect
+a helical edge varying by up to one pitch. Check the gap or overlap with
+the artwork at both cuffs, especially with a small anchoring distance.
+Clipping can leave several disconnected pieces of an imported spiral.
+The slicer preserves them without extruding across gaps.
+
+For a **single helical wall**, pitch is axial advance in mm per revolution.
+Enter **Length from narrow end** to limit the wall to the last part of
+the placed design. Blank uses its full length. For example, a 20.44 mm
+length with a 0.44 mm bead and 0.40 mm pitch gives 50 turns after the two
+half-bead edge allowances. This is a geometry example for preview. Check
+actual overlap along the taper. Pitch above bead width leaves openings.
+The entire unwrapped path must fit from the indexed start within the
+declared A limits. If it does not fit, reduce the length or revise the
+pitch. No resets or mid-wall repositioning are generated. Check that the
+preview reports one deposition run. Staging and the final retract and
+lift remain separate moves.
+
+**First layer height** changes deposited volume and sets the baseline for
+later layers. **First layer flow ratio** replaces the regular flow ratio
+on that layer. Blank fields inherit the regular settings. **Extra radial
+gap** defaults to zero. A positive gap shifts every layer outward along
+the fitted radius, keeping the programmed bead thickness and later layer
+spacing. Surface lengths and E use the resulting bead center radius.
+The gap counts toward the swept envelope and leaves staging Z unchanged.
+Machine Z offset is additive and also moves staging Z. The displayed
+radial height excludes that separate Z offset.
+
+Start with a short sample and a measured gap. Record the profile, material
+and settings. Compare grip during deposition, release after cooling and
+visible thin or raised sectors. Change one variable between samples.
+Too much gap or too little flow can detach the shell during printing.
+If grip varies with angle, check registration and intermediate-angle
+residuals before adjusting the entire layer. A tighter **Crown tolerance**
+reduces interpolation error and can add moves. It cannot correct an
+inaccurate fit or measured runout absent from the model.
+
+**Hold one surface speed per stroke** defaults on in the web UI. Each
+stroke uses its most restrictive feed across the surface target, XY,
+Z, rotary and volumetric limits. Unchecking it restores per-segment feeds
+except on continuous multi-turn spirals and single-wall jobs. Machine
+velocity limits cap web requests. The preview reports integrated surface
+length, uninterrupted deposition runs and commanded speed range. Use
+**Estimate with Klipper** to see the effect of acceleration and corners.
+The retract length and retract/prime speed inputs override the job defaults.
 
 ## Reproduce offline
 
@@ -95,7 +154,7 @@ file. Cuff anchoring distance remains one bead width when blank (0.44 mm for
 that file); acceleration remains bounded by the registered Klipper limit.
 
 The speed fields apply to this preview job. A blank first-layer speed inherits
-the surface speed. Flow percentage scales deposition E without changing
+the surface speed. Flow ratio scales deposition E without changing
 retraction or prime. The optional volumetric cap reduces deposition
 feed where the modeled material flow would exceed it. First and later
 fan settings emit commented layer fan commands and a final fan-off
@@ -272,9 +331,15 @@ within the nominal 230 mm extent.
 For each station and material azimuth solve the shaft angle that makes
 that material point the uppermost point of its ring, taking into account
 fitted shaft yaw/pitch, mandrel tilt and eccentricity. Apply layer
-height radially in the mandrel frame (nozzle H = layer × layer height).
-Split moves at the collar transition and when sampled XYZ/A midpoint error
-exceeds 0.02 mm / 0.02 degrees. Integrate material distance at the bead
+height radially in the mandrel frame. Nozzle H is the extra gap plus
+first layer height plus one regular height for each subsequent layer.
+Split at the collar transition. Seed intervals of at most 90° on eccentric
+or tilted mandrels and 360° on concentric ones, so whole turns cannot
+hide periodic crown corrections. Subdivide until sampled midpoint errors
+are within the XYZ tolerance (default 0.01 mm) and 0.02° in A. Also split
+when the ideal surface speed at either end of a mixed tapered segment
+differs from its mean by over 0.5%. Constant motor rates within each
+segment otherwise cause the material speed to change with radius. Integrate material distance at the bead
 mid-height and compute filament from a rounded-rectangle bead section. Each
 deposition record carries its modeled surface distance for the native planner
 rate evaluator. Straight crown contours stay as long moves instead of being
@@ -421,8 +486,8 @@ preparing the fixture. The print waits for the first-layer hotend and bed
 targets at startup. Optional later-layer targets apply when layer 2 begins
 without pausing the job to wait for them. Blank later-layer fields keep the
 first-layer targets. A bed target of zero turns the bed heater off. The filament
-flow ratio takes precedence over the percentage field and scales
-deposition without changing retraction and prime.
+flow ratio scales deposition independently of retraction and prime.
+The API still accepts the older `flow_percent` when `flow_ratio` is absent.
 
 Review the actual travel path and clearance before preparing the start.
 With the fixture installed, home using the reviewed fixture procedure,

@@ -1,4 +1,4 @@
-"""Loopback-only rotary preview and commented G-code upload service."""
+"""Trusted-LAN rotary preview, planner estimates and operator-started uploads."""
 import argparse
 from collections import OrderedDict
 from dataclasses import replace
@@ -175,12 +175,15 @@ class PreviewServer(ThreadingHTTPServer):
             job,limits,process = print_options(
                 job,self.limits,options,default_a_speed=rotary["a_speed"],
                 default_a_accel=rotary["a_accel"] if accel_override_supported else None,
+                printer=self.profiles.moonraker.planner_settings().get("printer",{}),
                 a_accel_supported=accel_override_supported)
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
             gcode = compile_job(job,model,limits,process=process,source_name=name,
                                 rotary_radius=rotary["radius"])
+            start = job.start if process.vase_length is None else max(
+                job.start,job.end-process.vase_length)
             data = preview_data(gcode,model)
             summary = data["summary"]
             preview = gzip.compress(html_from_data(data).encode(),compresslevel=1)
@@ -195,10 +198,14 @@ class PreviewServer(ThreadingHTTPServer):
             filament_area = math.pi*(limits.filament/2)**2
             return {"job":job_id,"profile":profile_summary(profile,note),"summary":summary,
                     "start_z":limits.safe_z+process.z_offset,"start_a":limits.initial_a,
-                    "axial_placement":{"start":job.start,"end":job.end,"shift":job.start-file_start},
+                    "axial_placement":{"start":start,"end":job.end,"shift":job.start-file_start},
                     "a_accel_deg_s2":process.a_accel,
                     "effective_a_speed_deg_s":limits.a_speed,
                     "effective_a_travel_speed_deg_s":process.a_travel_speed,
+                    "effective_z_speed_mm_s":limits.z_speed,
+                    "first_layer_radial_mm":(process.first_layer_height or job.height)+process.release_gap,
+                    "vase_pitch_mm":process.vase_pitch,
+                    "bead_width_mm":job.width,
                     "surface_junctions":rotary.get("surface_junctions") is True,
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
                     "planner_available":self.klipper_tree is not None}
@@ -247,7 +254,7 @@ class PreviewServer(ThreadingHTTPServer):
 
 
 def print_options(job, limits, options, *, default_a_speed=None, default_a_accel=None,
-                  a_accel_supported=True):
+                  a_accel_supported=True, printer=None):
     if options is None:
         options = {}
     if not isinstance(options,dict):
@@ -256,6 +263,15 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
     def value(key, lo, hi, default=None):
         return number(options[key],key,lo,hi) if key in options else default
 
+    def flag(key):
+        setting = options.get(key,False)
+        if type(setting) is not bool:
+            raise ValueError(f"{key} must be true or false")
+        return setting
+
+    printer = printer or {}
+    max_velocity = printer.get("max_velocity",math.inf)
+    vase_pitch = value("vase_pitch_mm",.05,230)
     layers = value("layers",1,32,job.layers)
     if layers != int(layers):
         raise ValueError("layers must be integral")
@@ -263,8 +279,11 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
     width = value("bead_width",height,3,job.width)
     if width < height:
         raise ValueError("bead width must be at least the layer height")
-    job = replace(job,layers=int(layers),height=height,width=width,
-                  speed=value("surface_speed",.1,300,job.speed))
+    cuff = value("cuff_width_mm",0,(job.end-job.start)/2,job.anchor_ring_width)
+    if vase_pitch is not None:
+        cuff = 0.
+    job = replace(job,layers=int(layers),height=height,width=width,anchor_ring_width=cuff,
+                  speed=min(max_velocity,value("surface_speed",.1,300,job.speed)))
     a_speed = value("a_speed",.1,600,
                     default_a_speed if default_a_speed is not None else limits.a_speed)
     a_travel_speed = value("a_travel_speed",.1,600,a_speed)
@@ -276,25 +295,30 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
     a_accel = value("a_accel",.1,100_000,default_a_accel)
     if default_a_accel is not None and a_accel > default_a_accel+1e-9:
         raise ValueError("A acceleration cannot exceed the currently registered Klipper limit")
-    limits = replace(limits,xyz_speed=value("xy_speed",.1,600,limits.xyz_speed),
-                     z_speed=value("z_speed",.1,30,limits.z_speed),
+    limits = replace(limits,xyz_speed=min(max_velocity,value("xy_speed",.1,600,limits.xyz_speed)),
+                     z_speed=min(max_velocity,printer.get("max_z_velocity",math.inf),
+                                 value("z_speed",.1,30,limits.z_speed)),
+                     retract=value("retract_mm",0,5,limits.retract),
+                     retract_speed=value("retract_speed",.1,50,limits.retract_speed),
                      a_speed=a_speed)
     first_fan = value("first_layer_fan",0,100)
-    optimize_order = options.get("optimize_order",False)
-    if type(optimize_order) is not bool:
-        raise ValueError("optimize_order must be true or false")
-    alternate = options.get("alternate_path_orientation",False)
-    if type(alternate) is not bool:
-        raise ValueError("alternate_path_orientation must be true or false")
     flow = value("flow_ratio",.01,2,value("flow_percent",1,200,100)/100)
     process = Process(
         flow=flow,
         max_flow=value("max_flow",.01,100),
-        first_layer_speed=value("first_layer_speed",.1,300),
+        first_layer_speed=min(max_velocity,value("first_layer_speed",.1,300,job.speed)),
+        first_layer_flow=value("first_layer_flow_ratio",.01,2),
+        first_layer_height=value("first_layer_height",.05,min(1.,width)),
+        release_gap=value("release_gap_mm",0,.3,0.),
+        crown_tolerance=value("crown_tolerance_mm",.002,.02,.01),
+        uniform_speed=flag("uniform_speed"),
+        spiral_cuffs=flag("spiral_cuffs"),
+        vase_pitch=vase_pitch,
+        vase_length=value("vase_length_mm",.05,230),
         first_layer_fan=first_fan,
         fan=value("fan",0,100,0. if first_fan is not None else None),
-        optimize_order=optimize_order,
-        alternate_path_orientation=alternate,
+        optimize_order=flag("optimize_order"),
+        alternate_path_orientation=flag("alternate_path_orientation"),
         no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
         travel_margin=value("travel_margin",0,10),
         a_travel_speed=a_travel_speed,
@@ -384,6 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             limits = self.server.limits
             rotary = self.server.profiles.moonraker.rotary_limits()
             result["defaults"] = {"xy_speed":limits.xyz_speed,"z_speed":limits.z_speed,
+                                  "retract_mm":limits.retract,"retract_speed":limits.retract_speed,
                                   "a_speed":rotary["a_speed"],
                                   "a_accel_override_supported":
                                       rotary.get("print_accel_override") is True}
