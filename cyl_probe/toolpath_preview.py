@@ -13,6 +13,7 @@ import numpy as np
 from .toolpath import Crown
 
 HEADER = "; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE"
+PARAMETERS_PREFIX = "; cyl-probe-slice-parameters-v1="
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
                   + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)"
@@ -38,17 +39,51 @@ class Record:
     surface_distance: float | None = None
 
 
+def header_metadata(text):
+    """Return the profile and slicer-parameter comments from a dry-run header."""
+    lines = text.splitlines()[:6]
+    return tuple(line for line in lines
+                 if line.startswith(("; profile-sha256=", PARAMETERS_PREFIX)))
+
+
+def preserve_header_metadata(source_text, output_text):
+    """Keep recoverable slice settings at the top of an executable export."""
+    metadata = header_metadata(source_text)
+    if not metadata:
+        return output_text
+    lines = output_text.splitlines()
+    insertion = 1 if lines and lines[0].startswith("; Rotary print.") else 0
+    lines[insertion:insertion] = metadata
+    return "\n".join(lines)+("\n" if output_text.endswith("\n") else "")
+
+
 def parse_gcode(text, model):
     lines = text.splitlines()
-    expected = [HEADER, f"; profile-sha256={fingerprint(model)}",
-                "; Every motion is commented out; no hardware commissioning or authorization.",
-                ";DRY G90", ";DRY M83"]
-    if lines[:len(expected)] != expected or lines[-1:] != ["; END DRY RUN"]:
+    prefix = [HEADER, f"; profile-sha256={fingerprint(model)}",
+              "; Every motion is commented out; no hardware commissioning or authorization."]
+    if lines[:len(prefix)] != prefix:
+        raise ValueError("unsupported dry-run dialect or calibration mismatch")
+    body_start = len(prefix)
+    if body_start < len(lines) and lines[body_start].startswith(PARAMETERS_PREFIX):
+        try:
+            metadata = json.loads(lines[body_start][len(PARAMETERS_PREFIX):])
+        except (json.JSONDecodeError, TypeError) as error:
+            raise ValueError("invalid slice-parameter header") from error
+        calibration = metadata.get("calibration") if isinstance(metadata, dict) else None
+        if (not isinstance(metadata, dict)
+                or metadata.get("schema") != "cyl-probe-slice-parameters-v1"
+                or not isinstance(calibration, dict)
+                or calibration.get("profile_sha256") != fingerprint(model)):
+            raise ValueError("invalid slice-parameter header")
+        body_start += 1
+    expected = [";DRY G90", ";DRY M83"]
+    if (lines[body_start:body_start+len(expected)] != expected
+            or lines[-1:] != ["; END DRY RUN"]):
         raise ValueError("unsupported dry-run dialect or calibration mismatch")
     records = []
     next_layer = None
     end = len(lines)-2 if lines[-2:-1] == [";DRY M107"] else len(lines)-1
-    for line in lines[len(expected):end]:
+    for line in lines[body_start+len(expected):end]:
         fan = FAN.fullmatch(line)
         if fan:
             pwm,layer = map(int,fan.groups())
@@ -85,7 +120,12 @@ def parse_gcode(text, model):
             if kind == "start" or l < prev.layer or l > prev.layer+1:
                 raise ValueError("invalid position/layer sequence")
             moving = v != prev.axes
-            if (kind in ("print","travel")) != moving:
+            if kind in ("print", "travel") and not moving:
+                # Legacy output can contain a sub-micron segment that rounded
+                # to its preceding endpoint. It has no representable motion;
+                # dropping it also drops its tiny associated extrusion.
+                continue
+            if kind not in ("print", "travel") and moving:
                 raise ValueError("motion marker and position disagree")
         records.append(Record(v,e,f,l,kind,surface_distance))
     if next_layer is not None:

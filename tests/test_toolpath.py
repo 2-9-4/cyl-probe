@@ -10,7 +10,9 @@ from cyl_probe.toolpath import (
     Crown, Process, job_from_dict, model_from_profile, limits_from_dict,
     compile_job, check_design, fit_design_placement, layer_selection,
 )
-from cyl_probe.toolpath_preview import parse_gcode, preview_data, render_html
+from cyl_probe.toolpath_preview import (header_metadata, parse_gcode,
+                                        preserve_header_metadata, preview_data,
+                                        render_html)
 from cyl_probe.travel import MandrelSweep
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -397,6 +399,76 @@ def test_reverse_x_profile_compiles_and_previews_physical_coordinates():
     np.testing.assert_allclose(Crown(model).material(printed)[:,0],30)
     with pytest.raises(ValueError,match="calibration mismatch"):
         parse_gcode(text,forward)
+
+
+def test_slice_parameters_are_embedded_and_carried_into_printable_header():
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    text = compile_job(
+        job_from_dict(document()), model, limits,
+        process=Process(flow=.98, max_flow=5., first_layer_speed=12.,
+                        first_layer_fan=35., fan=0., optimize_order=True,
+                        a_travel_speed=30., z_offset=.5),
+        source_name="a_tool.cylpath.json")
+    metadata_lines = [line for line in text.splitlines()
+                      if line.startswith("; cyl-probe-slice-parameters-v1=")]
+    assert len(metadata_lines) == 1
+    metadata = json.loads(metadata_lines[0].split("=", 1)[1])
+    assert metadata["source_name"] == "a_tool.cylpath.json"
+    assert metadata["design"]["layers"] == 2
+    assert metadata["design"]["bead_width_mm"] == .44
+    assert metadata["process"]["flow_ratio"] == .98
+    assert metadata["process"]["first_layer_speed_mm_s"] == 12.
+    assert metadata["process"]["a_travel_speed_deg_s"] == 30.
+    assert metadata["machine_limits"]["safe_z_mm"] == limits.safe_z + .5
+    assert metadata["calibration"]["profile_sha256"] in text
+
+    printable = preserve_header_metadata(
+        text, "; Rotary print. Prepare and arm the fixture before starting.\n"
+        "CYL_PRINT_BEGIN Z=150 A=0\n")
+    assert header_metadata(printable) == header_metadata(text)
+    assert printable.splitlines()[1:3] == list(header_metadata(text))
+
+
+def test_parser_drops_legacy_zero_position_print_record():
+    text, model = compiled()
+    records = parse_gcode(text, model)
+    first_print = next(index for index, record in enumerate(records)
+                       if record.kind == "print")
+    previous = records[first_print-1]
+    line = (";DRY G1 " + " ".join(
+        f"{axis}{value:.6f}" for axis, value in zip("XYZA", previous.axes))
+        + f" E0.0000001 F60.000000 ; layer={previous.layer} kind=print"
+        " surface_mm=0.000001000")
+    lines = text.splitlines()
+    insertion = next(index for index, value in enumerate(lines)
+                     if "kind=print" in value)
+    lines.insert(insertion, line)
+    cleaned = parse_gcode("\n".join(lines)+"\n", model)
+    assert len(cleaned) == len(records)
+
+
+def test_compiler_omits_moves_lost_at_gcode_coordinate_precision():
+    model = concentric()
+    # The gap between strokes is representable in the model but collapses to
+    # the preceding endpoint when machine coordinates are written to 6 places.
+    doc = document([[[30, 0], [31, 0]],
+                    [[31.0000001, 0], [32, 0]]], 1)
+    text = compile_job(job_from_dict(doc), model,
+                       limits_from_dict(example_limits()))
+    travel_lines = [line for line in text.splitlines() if "kind=travel" in line]
+    assert len(travel_lines) == 2  # Initial clearance and final clearance only.
+    assert len(parse_gcode(text, model)) > 1
+
+
+def test_executable_upload_requires_the_live_surface_move_module():
+    from cyl_probe.web import require_printable_surface_moves
+
+    require_printable_surface_moves({"print_accel_override": True})
+    with pytest.raises(ValueError, match="dry-run slicing and download remain available"):
+        require_printable_surface_moves({"print_accel_override": False})
+    with pytest.raises(ValueError, match="dry-run slicing and download remain available"):
+        require_printable_surface_moves({})
 
 
 def test_profile_mismatch_limits_and_unsafe_records():

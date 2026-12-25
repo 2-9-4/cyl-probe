@@ -64,6 +64,15 @@ The operator stages the displayed pose, runs `CYL_PRINT_ARM CONFIRM=1`, then
 starts the uploaded file from the printer UI. Do not treat a successful fit,
 preview, or planner audit as physical collision or first-layer qualification.
 
+Every newly compiled G-code starts with a machine-readable
+`cyl-probe-slice-parameters-v1` JSON comment. It records the fitted profile
+parameters and fingerprint, effective cylinder and layer settings, slicer
+overrides, and the motion limits used for that compile. The printable upload
+keeps the profile and parameter comments at the top, so the job settings can
+be recovered from the file after a successful print. Moves that collapse to
+the same six-decimal XYZA endpoint are omitted with their correspondingly tiny
+extrusion; the preview parser also drops such redundant moves in older files.
+
 Current slicer behavior includes:
 
 - The page starts with the supplied `a_tool` dry-run settings: 80 mm/s surface

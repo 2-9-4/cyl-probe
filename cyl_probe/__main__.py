@@ -73,7 +73,8 @@ def main():
                 raise ValueError("preview output must be a new, distinct path")
             model = model_from_profile(read_object(args.profile))
             gcode = compile_job(job_from_dict(read_object(args.job)), model,
-                                limits_from_dict(read_object(args.limits)), args.radius_tolerance)
+                                limits_from_dict(read_object(args.limits)), args.radius_tolerance,
+                                source_name=args.job.name)
             html = render_html(gcode, model)
             # No output until both compilation and independent parsing succeed.
             with args.output.open("x") as f:

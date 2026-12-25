@@ -22,7 +22,8 @@ from uuid import uuid4
 from .calibration import fit_machine
 from .print_export import executable_gcode
 from .toolpath import Process, compile_job, fit_design_placement, job_from_dict, limits_from_dict, model_from_profile, number, read_object
-from .toolpath_preview import fingerprint, html_from_data, preview_data
+from .toolpath_preview import (fingerprint, html_from_data, preserve_header_metadata,
+                               preview_data)
 from .web_page import PAGE
 
 MAX_UPLOAD = 8 * 1024 * 1024
@@ -176,7 +177,7 @@ class PreviewServer(ThreadingHTTPServer):
             file_start = job.start
             if not (options or {}).get("preserve_axial_position",False):
                 job = fit_design_placement(job,model)
-            gcode = compile_job(job,model,limits,process=process)
+            gcode = compile_job(job,model,limits,process=process,source_name=name)
             data = preview_data(gcode,model)
             summary = data["summary"]
             preview = gzip.compress(html_from_data(data).encode(),compresslevel=1)
@@ -305,6 +306,13 @@ def profile_summary(profile, note):
             "transition_x_mm":transition_x}
 
 
+def require_printable_surface_moves(rotary):
+    if not isinstance(rotary,dict) or rotary.get("print_accel_override") is not True:
+        raise ValueError(
+            "Printable rotary G-code requires the updated Klipper scanner module; "
+            "dry-run slicing and download remain available.")
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -413,6 +421,7 @@ class Handler(BaseHTTPRequestHandler):
                 filename,gcode,_,expected_profile,a_accel = self.get_job(match[1])
                 server = self.server
                 moonraker = server.profiles.moonraker
+                require_printable_surface_moves(moonraker.rotary_limits())
                 settings = moonraker.planner_settings()
                 hotend = number(options.get("hotend"),"Hotend temperature",
                                 settings["extruder"]["min_extrude_temp"],
@@ -427,7 +436,9 @@ class Handler(BaseHTTPRequestHandler):
                 model = model_from_profile(profile)
                 if fingerprint(model) != expected_profile:
                     raise ValueError("The active profile changed. Compile the cylinder path again.")
-                output = executable_gcode(gcode.decode(),model,hotend,bed,junction,a_accel)
+                dry_gcode = gcode.decode()
+                output = executable_gcode(dry_gcode,model,hotend,bed,junction,a_accel)
+                output = preserve_header_metadata(dry_gcode,output)
                 path = moonraker.upload(filename.replace(".dry.gcode",".gcode"),
                                        output.encode(),"cyl-probe-prints")
                 return self.send_json(200,{"path":path})

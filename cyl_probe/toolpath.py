@@ -327,7 +327,75 @@ def fit_design_placement(job, model, radius_tolerance=1.):
                    paths=tuple(tuple((s+offset,a) for s,a in path) for path in job.paths))
 
 
-def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
+def _slice_parameters(job, model, limits, process, radius_tolerance,
+                      z_offset, anchor_overtravel, cuff_anchor_distance,
+                      a_travel_speed, source_name, profile_fingerprint):
+    return {
+        "schema": "cyl-probe-slice-parameters-v1",
+        "source_name": source_name,
+        "design": {
+            "axial_start_mm": job.start,
+            "axial_end_mm": job.end,
+            "radius_start_mm": job.r0,
+            "radius_end_mm": job.r1,
+            "layers": job.layers,
+            "layer_height_mm": job.height,
+            "bead_width_mm": job.width,
+            "surface_speed_mm_s": job.speed,
+            "layer_pattern": job.layer_pattern,
+            "first_layer": job.first_layer,
+            "other_layers": job.other_layers,
+            "anchor_ring_width_mm": job.anchor_ring_width,
+            "path_count": len(job.paths),
+            "point_count": sum(len(path) for path in job.paths),
+        },
+        "process": {
+            "flow_ratio": process.flow,
+            "max_flow_mm3_s": process.max_flow,
+            "first_layer_speed_mm_s": process.first_layer_speed or job.speed,
+            "first_layer_fan_percent": process.first_layer_fan,
+            "fan_percent": process.fan,
+            "optimize_order": process.optimize_order,
+            "alternate_path_orientation": process.alternate_path_orientation,
+            "no_hop_under_mm": process.no_hop_under_mm,
+            "travel_margin_mm": process.travel_margin,
+            "a_travel_speed_deg_s": a_travel_speed,
+            "a_accel_deg_s2": process.a_accel,
+            "z_offset_mm": z_offset,
+            "first_layer_anchor_overtravel_deg": anchor_overtravel,
+            "cuff_anchor_distance_mm": cuff_anchor_distance,
+        },
+        "machine_limits": {
+            "axis_bounds": {
+                name: list(bounds) for name, bounds in zip("XYZA", limits.axes)
+            },
+            "safe_z_mm": limits.safe_z,
+            "xyz_speed_mm_s": limits.xyz_speed,
+            "a_speed_deg_s": limits.a_speed,
+            "z_speed_mm_s": limits.z_speed,
+            "filament_diameter_mm": limits.filament,
+            "retract_mm": limits.retract,
+            "retract_speed_mm_s": limits.retract_speed,
+            "initial_a_deg": limits.initial_a,
+            "radius_tolerance_mm": radius_tolerance,
+        },
+        "calibration": {
+            "profile_sha256": profile_fingerprint,
+            "shaft_reference_x_mm": model.x,
+            "axial_direction": model.axial_direction,
+            "fit_parameter_order": [
+                "shaft_y_mm", "shaft_z_mm", "shaft_yaw_slope", "shaft_pitch_slope",
+                "transition_axial_mm", "transition_binormal_mm", "transition_normal_mm",
+                "mandrel_tilt_binormal", "mandrel_tilt_normal", "radius_mm",
+                "taper_slope",
+            ],
+            "fit_parameters": model.p.tolist(),
+        },
+    }
+
+
+def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
+                source_name=None):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
@@ -366,9 +434,17 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
     from .toolpath_preview import fingerprint
     from .travel import MandrelSweep, order_paths
     sweep = MandrelSweep(crown,job.layers*job.height)
+    metadata = _slice_parameters(
+        job, model, limits, process, radius_tolerance, z_offset,
+        anchor_overtravel, cuff_anchor_distance, a_travel_speed, source_name,
+        fingerprint(model))
+    metadata_line = ("; cyl-probe-slice-parameters-v1="
+                     + json.dumps(metadata, separators=(",", ":"),
+                                  sort_keys=True, allow_nan=False))
     lines = ["; CYL-PROBE DRY-RUN v1 — NON-EXECUTABLE",
              f"; profile-sha256={fingerprint(model)}",
              "; Every motion is commented out; no hardware commissioning or authorization.",
+             metadata_line,
              ";DRY G90", ";DRY M83"]
     area = math.pi*(limits.filament/2)**2
     # Rounded-rectangle bead section (width >= height).
@@ -382,10 +458,17 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process()):
         for value,(lo,hi),name in zip(v,limits.axes,"XYZA"):
             if not lo <= value <= hi:
                 raise ValueError(f"{name} endpoint {value:.5f} outside declared limits")
+        # The output stores six decimal places. Compare and retain those exact
+        # coordinates so tiny moves cannot become zero-length G-code records.
+        emitted_v = np.round(v, 6)
+        if (prev is not None and kind in ("print", "travel")
+                and np.array_equal(emitted_v, np.round(prev, 6))):
+            prev = v.copy()
+            return
         marker = f" ; layer={layer} kind={kind}"
         if surface_distance is not None:
             marker += f" surface_mm={surface_distance:.9f}"
-        lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",v))
+        lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",emitted_v))
                      +f" E{e:.7f} F{f:.6f}"+marker)
         prev = v.copy()
 
