@@ -6,7 +6,13 @@ the machine-independent cylpath-v1 contract. Each shell is a separate job.
 Layer settings select the first layer and the remaining layers independently.
 Optional anchor-ring
 bands add overlapping circumferential strokes at both axial ends on every
-layer. No arbitrary filled solids, variable extrusion width, intersection
+layer.
+
+A connected theta spiral is treated as a theta path for layer selection.
+Its angles remain unwrapped through compilation. The entire spiral must
+fit the declared A-axis range after a whole-turn offset; the compiler
+rejects it when the range is insufficient. Anchor bands remain separate
+full rings. Check the preview and machine limits before using a long spiral. No arbitrary filled solids, variable extrusion width, intersection
 compensation or arbitrary curved toolpaths are generated.
 
 ## Reproduce offline

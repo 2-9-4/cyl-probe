@@ -560,3 +560,22 @@ def test_fit_translates_190_mm_frustum_into_measured_taper():
     assert placed.paths[0] == ((placed.start,0.),(placed.end,360.))
     check_design(placed,model,1.)
     assert fit_design_placement(placed,model) is placed
+
+
+def test_connected_theta_spiral_keeps_winding_and_obeys_a_limits():
+    doc = document([[[30, 0], [200, 1800]], [[30, 90], [200, 90]]], 2)
+    doc["print"].update(first_layer="theta_rings", other_layers="alternate")
+    model = concentric()
+    limits = example_limits()
+    job = job_from_dict(doc)
+    records = parse_gcode(compile_job(job, model, limits_from_dict(limits),
+                                     process=Process(first_layer_anchor_overtravel=0)), model)
+    indices = [i for i, record in enumerate(records)
+               if record.kind == "print" and record.layer == 1]
+    assert indices
+    assert indices == list(range(indices[0], indices[-1] + 1))
+    assert abs(records[indices[-1]].axes[3] - records[indices[0] - 1].axes[3]) == pytest.approx(1800)
+    limits["a"] = [-720, 720]
+    with pytest.raises(ValueError, match="A endpoint path span"):
+        compile_job(job, model, limits_from_dict(limits),
+                    process=Process(first_layer_anchor_overtravel=0))
