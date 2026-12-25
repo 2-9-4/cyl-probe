@@ -736,30 +736,45 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             travel(v,layer); travel(start,layer)
             if limits.retract and printed_path:
                 emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
-        endpoint = start
-        for p,q in zip(path,path[1:]):
-            for target,length in subdivide(
-                    crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius):
-                endpoint = target
-                if length <= 1e-10:
-                    continue
-                # Use the coordinates Klipper will actually parse when
-                # choosing between linear and rotary-only feed units.
-                start_axes, end_axes = np.round(prev,6), np.round(target,6)
-                xyz = math.dist(end_axes[:3],start_axes[:3])
-                da = abs(end_axes[3]-start_axes[3])
-                dz = abs(end_axes[2]-start_axes[2])
-                if not xyz and not da:
-                    continue
-                volume = length*bead_area
-                seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
-                              dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
-                # Candidate stock-Klipper timing only; pure rotary
-                # extrusion/lookahead/PA are intentionally not qualified.
-                distance = xyz if xyz else max(da,round(volume/area,7))
-                if distance <= 1e-8:
-                    raise ValueError("material segment maps to no machine motion")
-                emit(target,volume/area,60*distance/seconds,layer,"print",length)
+        def segments():
+            endpoint = start
+            emitted = np.round(prev,6)
+            for p,q in zip(path,path[1:]):
+                for target,length in subdivide(
+                        crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius):
+                    endpoint = target
+                    if length <= 1e-10:
+                        continue
+                    # Match the coordinates Klipper actually parses.
+                    rounded = np.round(target,6)
+                    xyz = math.dist(rounded[:3],emitted[:3])
+                    da = abs(rounded[3]-emitted[3])
+                    dz = abs(rounded[2]-emitted[2])
+                    if not xyz and not da:
+                        continue
+                    emitted = rounded
+                    volume = length*bead_area
+                    seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
+                                  dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
+                    distance = xyz if xyz else max(da,round(volume/area,7))
+                    if distance <= 1e-8:
+                        raise ValueError("material segment maps to no machine motion")
+                    yield target,length,volume/area,distance,seconds
+
+        winding = path[-1][1]-path[0][1]
+        moves = segments()
+        uniform_speed = None
+        if abs(winding) > 360. + 1e-6 and all(
+                (q[1]-p[1])*winding >= 0. for p,q in zip(path,path[1:])):
+            # The narrow end needs more A speed for the same material feed.
+            # Use the tightest speed limit across the whole continuous spiral.
+            moves = list(moves)
+            uniform_speed = min((length/seconds for _,length,_,_,seconds in moves),
+                                default=surface_speed)
+        for target,length,extrusion,distance,seconds in moves:
+            if uniform_speed is not None:
+                seconds = length/uniform_speed
+            emit(target,extrusion,60*distance/seconds,layer,"print",length)
         previous_material_end = path[-1]
         printed_path = True
 

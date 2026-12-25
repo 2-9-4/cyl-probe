@@ -579,3 +579,30 @@ def test_connected_theta_spiral_keeps_winding_and_obeys_a_limits():
     with pytest.raises(ValueError, match="A endpoint path span"):
         compile_job(job, model, limits_from_dict(limits),
                     process=Process(first_layer_anchor_overtravel=0))
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_tapered_spiral_holds_one_surface_feed_through_rotary_speed_limit(direction):
+    from cyl_probe.print_export import executable_gcode
+
+    doc = document([[[25, 0], [25, 360*direction], [195, 720*direction],
+                     [195, 1080*direction]]], 1)
+    doc["print"]["print_speed_mm_s"] = 100
+    model = concentric()
+    limits = example_limits()
+    limits["a_speed_deg_s"] = 90
+    dry, _ = compiled(doc, model, limits)
+    records = parse_gcode(dry, model)
+    expected = (model.radius(195-COLLAR)+.1)*math.radians(90)
+    output = executable_gcode(dry, model, 195, 0)
+    feeds = [float(line.rsplit("F=",1)[1])/60 for line in output.splitlines()
+             if line.startswith("CYL_G1 ")]
+    assert len(feeds) == sum(record.kind == "print" for record in records)
+    assert feeds == pytest.approx([expected]*len(feeds), rel=2e-5)
+    for first, second in zip(records, records[1:]):
+        if second.kind == "print":
+            speed = max(feeds)*abs(second.axes[3]-first.axes[3])/second.surface_distance
+            assert speed <= 90.001
+    assert sum(record.extrusion for record in records if record.kind=="print") == pytest.approx(
+        sum(record.extrusion for record in parse_gcode(
+            compiled(doc, model, example_limits())[0], model) if record.kind=="print"))

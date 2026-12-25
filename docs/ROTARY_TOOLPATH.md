@@ -365,6 +365,30 @@ lookahead without initializing hardware. It reports the small-E
 allowance independently of a rejection, because Klipper can accept
 high XYZ-equivalent ratios despite the configured cross-section limit.
 
+Klipper gives synchronized axes a shared move clock. The move distance
+defines the units of its feed and acceleration. For stock `G1` with XYZ
+motion that distance is the XYZ chord. The registered rotary stepper
+scales the common speed and acceleration by its degrees per unit of move
+distance, and its junction limit bounds the change in that ratio times
+the junction speed. For rotary deposition, `CYL_G1` uses material distance
+for the common move clock. The current scanner uses a combined surface
+tangent for corners while continuing to apply the native A and E limits.
+
+The web slicer caps A print and travel speeds at the value reported by
+the running scanner. Each continuous, one-direction spiral of more than
+one turn uses the lowest feed required by its segment speed and flow
+limits. This keeps the emitted material feed constant as radius changes.
+Use **Estimate with Klipper** to compare emitted feed with the planned
+speed percentiles for each continuous multi-turn deposition run. Axis-limited
+move counts distinguish direct speed caps from slowdowns introduced later
+by junctions and acceleration. Interior slowdown counts exclude the first
+and last moves. The web estimate uses the running scanner's corner
+algorithm. For an offline replay of the older algorithm, set
+`rotary.surface_junctions` to `false` in the settings JSON.
+
+Run the native regression against the printer's Klipper revision with
+`CYL_PROBE_TEST_KLIPPER_TREE=/path/to/klipper python -m pytest -q`.
+
 Before considering a complete shell:
 
 1. Re-establish physical A=0 and verify sign and repeatability after a

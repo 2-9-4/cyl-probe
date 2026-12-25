@@ -183,3 +183,11 @@ def test_preview_and_upload_with_latest_scan(tmp_path, monkeypatch):
     profiles.refresh()
     assert profiles.current()[1].startswith("Latest scan was rejected")
     assert Profiles(saved_path,moonraker).current()[0]["sample_count"] == 252
+
+
+def test_print_options_caps_print_and_travel_at_running_rotary_limit():
+    job = job_from_dict(json.loads((EXAMPLES/"grid.cylpath.json").read_text()))
+    limits = limits_from_dict(json.loads((EXAMPLES/"rotary-limits.synthetic.json").read_text()))
+    _, updated, process = print_options(
+        job, limits, {"a_speed":100, "a_travel_speed":110}, default_a_speed=90)
+    assert updated.a_speed == process.a_travel_speed == 90

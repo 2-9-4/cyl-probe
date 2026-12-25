@@ -6,6 +6,7 @@ XYZA and relative E at unity overrides, and extrusion at working heat.
 """
 from collections import Counter
 from array import array
+from itertools import groupby
 import math
 import sys
 from types import SimpleNamespace
@@ -106,6 +107,25 @@ def audit_records(records, make_move, lookahead, head, core):
     position = (first[0],first[1],first[2],0.,first[3])
     extruder, rotary = head.extra_axes
     cross_section_limit = extruder.max_extrude_ratio*extruder.filament_area
+    spirals = []
+    spiral_starts = {}
+    for (layer, printing), group in groupby(
+            enumerate(records, 1), lambda entry: (
+                entry[1].layer, entry[1].kind == "print"
+                and entry[1].surface_distance is not None)):
+        if not printing:
+            continue
+        first_index, record = next(group)
+        last_index = first_index
+        for last_index, record in group:
+            pass
+        turns = abs(record.axes[3]-records[first_index-2].axes[3])/360.
+        if turns > 1. + 1e-6:
+            spiral = dict(layer=layer, first_record=first_index, last_record=last_index,
+                          turns=turns, axis_limited_moves=0, interior_moves_below_90=0,
+                          target=array("d"), planned=array("d"))
+            spirals.append(spiral)
+            spiral_starts[first_index] = spiral
 
     def flush(lazy=False):
         nonlocal planned_time,peak_a_speed,peak_e_speed
@@ -132,6 +152,13 @@ def audit_records(records, make_move, lookahead, head, core):
                 }
                 for key in rate_values:
                     rate_values[key].append(sample[key])
+                spiral = move.audit_spiral
+                if spiral is not None:
+                    spiral["target"].append(move.audit_target_surface_rate)
+                    spiral["planned"].append(surface/duration)
+                    spiral["axis_limited_moves"] += move.max_cruise_v2 < (.999*move.audit_target_surface_rate)**2
+                    if spiral["first_record"] < move.audit_record < spiral["last_record"]:
+                        spiral["interior_moves_below_90"] += rate_ratio < .9
                 moves_below_90 += rate_ratio < .9
                 if len(slowest) < 10 or rate_ratio < slowest[-1]["rate_ratio"]:
                     slowest.append(sample)
@@ -168,7 +195,12 @@ def audit_records(records, make_move, lookahead, head, core):
                         velocity = move.cruise_v+(move.end_v-move.cruise_v)*fraction
                         accumulate_ratio(velocity,move.decel_t/ramp_samples)
 
+    spiral = None
     for index, record in enumerate(records[1:],2):
+        if spiral is not None and index > spiral["last_record"]:
+            spiral = None
+        if index in spiral_starts:
+            spiral = spiral_starts[index]
         x,y,z,a = record.axes
         end = (x,y,z,position[3]+record.extrusion,a)
         start = position
@@ -195,6 +227,7 @@ def audit_records(records, make_move, lookahead, head, core):
                 move.audit_command_speed = target_surface_rate
                 move.audit_record = index
                 move.audit_layer = record.layer
+                move.audit_spiral = spiral
         rotary_degrees += abs(da)
         nominal_time += target_seconds
         if record.kind == "print":
@@ -227,8 +260,8 @@ def audit_records(records, make_move, lookahead, head, core):
     if not rejected:
         flush()
 
-    def distribution(key):
-        values = sorted(rate_values[key])
+    def distribution(samples):
+        values = sorted(samples)
         if not values:
             return None
         def percentile(fraction):
@@ -271,10 +304,7 @@ def audit_records(records, make_move, lookahead, head, core):
     surface_rate_evaluation = {
         "status":"available" if rate_values["planned_surface_mm_s"] else "missing_surface_annotations",
         "moves":len(rate_values["planned_surface_mm_s"]),
-        "target_surface_mm_s":distribution("target_surface_mm_s"),
-        "planned_surface_mm_s":distribution("planned_surface_mm_s"),
-        "target_flow_mm3_s":distribution("target_flow_mm3_s"),
-        "planned_flow_mm3_s":distribution("planned_flow_mm3_s"),
+        **{key:distribution(samples) for key,samples in rate_values.items()},
         "moves_below_90_percent_target":moves_below_90,
         "slowest_moves":[{key:sample[key] for key in (
             "record","layer","target_surface_mm_s","planned_surface_mm_s",
@@ -282,6 +312,9 @@ def audit_records(records, make_move, lookahead, head, core):
             for sample in slowest],
         "time_weighted_instantaneous":instantaneous_rate_evaluation,
     }
+    for spiral in spirals:
+        spiral["target_surface_mm_s"] = distribution(spiral.pop("target"))
+        spiral["planned_surface_mm_s"] = distribution(spiral.pop("planned"))
     return {
         "status":"rejected_by_planner" if rejected else "static_checks_only",
         "records":len(records),
@@ -300,6 +333,8 @@ def audit_records(records, make_move, lookahead, head, core):
         "peak_planned_a_deg_s":None if rejected else peak_a_speed,
         "peak_planned_e_mm_s_before_pressure_advance":None if rejected else peak_e_speed,
         "deposition_rate_evaluation":surface_rate_evaluation,
+        "multi_turn_deposition": [] if rejected else spirals,
+        "surface_junctions":getattr(head,"_cyl_probe_rotary_junctions",True),
     }
 
 

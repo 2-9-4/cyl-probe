@@ -154,6 +154,7 @@ function showMetrics(data) {
     ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
     ["Surface path", `${(data.summary.chord_length_mm / 1000).toFixed(1)} m`],
     ["Z lifts / largest", `${t.z_lifts} / ${t.largest_lift_mm.toFixed(2)} mm`],
+    ["A speed limits (print / travel)", `${data.effective_a_speed_deg_s} / ${data.effective_a_travel_speed_deg_s} °/s`],
     ["Rotary acceleration", data.a_accel_deg_s2 == null ? "Klipper default" : `${data.a_accel_deg_s2.toFixed(0)} °/s²`],
     ["Peak flow", `${data.peak_flow_mm3_s.toFixed(2)} mm³/s`]
   ];
@@ -204,7 +205,8 @@ el("compile").addEventListener("submit", async event => {
     const shift = placement.shift ? ` · shifted ${placement.shift.toFixed(2)} mm to fit the measured taper` : "";
     el("placement").textContent = `Axial placement from the large end · ${placement.start.toFixed(2)}–${placement.end.toFixed(2)} mm${shift}`;
     el("startPose").textContent = `Stage at Z${data.start_z} and physically indexed A${data.start_a}. Review the route and run CYL_PRINT_ARM CONFIRM=1 before starting the file in the printer dashboard.`;
-    el("audit").textContent = "";
+    el("audit").textContent = data.surface_junctions ? "" :
+      "Running Klipper uses XYZ-only corners. Estimate with Klipper to check for slowdowns inside rotary paths.";
     el("estimate").hidden = !data.planner_available;
     el("preview").src = job + "/preview";
     el("download").href = job + "/download";
@@ -253,9 +255,17 @@ el("estimate").addEventListener("click", async () => {
         ` · per-move surface p05–p95 ${surface.p05.toFixed(1)}–${surface.p95.toFixed(1)} mm/s · flow ${flow.p05.toFixed(2)}–${flow.p95.toFixed(2)} mm³/s` +
         ` · time-weighted surface/flow p05–p95 ${Math.round(instant.p05*100)}–${Math.round(instant.p95*100)}% of target (CV ${Math.round(instant.coefficient_of_variation*100)}%)` +
         ` · ${rates.moves_below_90_percent_target.toLocaleString()} moves below 90% average target` : "";
+      const spiralText = data.multi_turn_deposition.slice(0, 8).map(run => {
+        const target = run.target_surface_mm_s;
+        const planned = run.planned_surface_mm_s;
+        if (!target || !planned) return "";
+        return ` · Layer ${run.layer}, ${run.turns.toFixed(1)} turns: ${target.min.toFixed(1)}–${target.max.toFixed(1)} mm/s emitted, ${planned.p05.toFixed(1)}–${planned.p95.toFixed(1)} mm/s planned p05–p95, ${run.interior_moves_below_90} slow interior moves, ${run.axis_limited_moves} axis-limited moves`;
+      }).join("");
+      const junctionText = data.surface_junctions ? "" : " · Running Klipper uses XYZ-only corners";
       el("audit").textContent = "Klipper motion estimate · " + duration(data.lookahead_seconds) +
         ` · deposition ${duration(p.print || 0)} · Z travel ${duration(p.z_travel || 0)} · XY travel ${duration(p.xy_travel || 0)} · rotary travel ${duration(p.a_travel || 0)}` +
-        rateText + " · heating and setup excluded" + (allowance ? ` · ${allowance.toLocaleString()} moves use the small-extrusion allowance` : "");
+        rateText + " · heating and setup excluded" + junctionText + spiralText +
+        (allowance ? ` · ${allowance.toLocaleString()} moves use the small-extrusion allowance` : "");
     }
   } catch (err) {
     if (job === selectedJob) el("audit").textContent = err.message;

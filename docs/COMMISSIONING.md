@@ -338,3 +338,28 @@ for the hotend and bed. The first targets are used for startup heating.
 Layer 2 sets the subsequent targets without waiting at the cuff. The web
 integration test checks the target transition and rejects out-of-range
 later-layer temperatures.
+
+## Spiral speed variation (2026-12-25)
+
+The active job requested 80 mm/s on its first layer and 120 mm/s on later
+layers, with 100°/s A speed, 300°/s² A acceleration and 5°/s A junction
+speed. The running scanner reported 90°/s and lacked the surface-junction
+capability. Moonraker reported unity feed and flow overrides.
+
+An offline replay of the active executable with the printer's Klipper
+source and the loaded XYZ-only corner behavior found a fifth-percentile
+move speed of 11.5 mm/s across the two spirals, with some interior moves
+below 8 mm/s. Using the surface junction code already in the checkout
+increased the fifth percentile to 69.6 mm/s on the same commands. The
+planner accepted both replays. The result predicts commanded motion.
+
+The updated slicer clamps the job's A speed to the scanner-reported limit
+and emits one material feed for each continuous multi-turn spiral. In a
+separate replay of the bundled 92.894-turn spiral at the same print
+settings and calibration, the new slicer emitted approximately 67.6 and
+68.2 mm/s on the two spiral layers. With the older corner algorithm the
+planned fifth percentiles were still 11.5 and 11.6 mm/s. With the
+surface-aware algorithm they matched the emitted feeds to 0.1 mm/s.
+The remaining repeated corner braking is in the loaded Klipper module.
+104 tests passed, including the native regression and the web integration
+test. Physical speed and print quality have not been measured.

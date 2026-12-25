@@ -1,8 +1,10 @@
 import math
+import os
+from pathlib import Path
 from types import SimpleNamespace
 import pytest
 
-from cyl_probe.klipper_audit import PlannerRejection, audit_records
+from cyl_probe.klipper_audit import PlannerRejection, audit_records, native_planner
 from cyl_probe.toolpath_preview import Record
 
 
@@ -171,3 +173,36 @@ def test_continuous_crown_ring_reduces_time_weighted_surface_rate_variation():
         old["fraction_of_emitted_target"]["coefficient_of_variation"]*.25)
     assert new["fraction_of_emitted_target"]["p05"] > (
         old["fraction_of_emitted_target"]["p05"]+.5)
+
+
+def test_native_lookahead_distinguishes_legacy_rotary_junction_stutter():
+    checkout = os.environ.get("CYL_PROBE_TEST_KLIPPER_TREE")
+    if not checkout:
+        pytest.skip("Set CYL_PROBE_TEST_KLIPPER_TREE to replay native Klipper lookahead")
+    settings = dict(
+        printer=dict(kinematics="corexy", max_velocity=300., max_accel=2600.),
+        extruder=dict(nozzle_diameter=.4, filament_diameter=1.75),
+        rotary=dict(limit_velocity=90., limit_accel=300., accel=300.,
+                    instantaneous_corner_velocity=5.),
+        xyz_limits=[(0.,300.)]*3,
+    )
+    records = [Record((10.,10.,100.,0.),0.,60.,1,"start")]
+    for index in range(1, 81):
+        # Small reversals in the gantry correction with steady rotation.
+        endpoint = (10.+.002*index, 10.+.02*(index%2), 100., 10.*index)
+        xyz = math.dist(endpoint[:3], records[-1].axes[:3])
+        surface = 9.
+        records.append(Record(endpoint,.3,60*xyz*70./surface,1,"print",surface))
+    settings["rotary"]["surface_junctions"] = False
+    legacy = audit_records(records,*native_planner(Path(checkout),settings))
+    settings["rotary"]["surface_junctions"] = True
+    updated = audit_records(records,*native_planner(Path(checkout),settings))
+    assert legacy["stock_rejections"] == updated["stock_rejections"] == {}
+    old, = legacy["multi_turn_deposition"]
+    new, = updated["multi_turn_deposition"]
+    assert old["turns"] == pytest.approx(800/360)
+    assert old["target_surface_mm_s"]["min"] == pytest.approx(70.)
+    assert old["axis_limited_moves"] == new["axis_limited_moves"] == 0
+    assert old["interior_moves_below_90"] >= 70
+    assert old["planned_surface_mm_s"]["p05"] < 25.
+    assert new["planned_surface_mm_s"]["p05"] > 68.

@@ -50,7 +50,7 @@ class Moonraker:
 
     def rotary_limits(self):
         status = self.request(
-            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,radius,print_accel_override")["status"]
+            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,radius,print_accel_override,surface_junctions")["status"]
         return status["cyl_probe_scan"]
 
     def planner_settings(self):
@@ -197,6 +197,9 @@ class PreviewServer(ThreadingHTTPServer):
                     "start_z":limits.safe_z+process.z_offset,"start_a":limits.initial_a,
                     "axial_placement":{"start":job.start,"end":job.end,"shift":job.start-file_start},
                     "a_accel_deg_s2":process.a_accel,
+                    "effective_a_speed_deg_s":limits.a_speed,
+                    "effective_a_travel_speed_deg_s":process.a_travel_speed,
+                    "surface_junctions":rotary.get("surface_junctions") is True,
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
                     "planner_available":self.klipper_tree is not None}
         finally:
@@ -264,6 +267,10 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
                   speed=value("surface_speed",.1,300,job.speed))
     a_speed = value("a_speed",.1,600,
                     default_a_speed if default_a_speed is not None else limits.a_speed)
+    a_travel_speed = value("a_travel_speed",.1,600,a_speed)
+    if default_a_speed is not None:
+        a_speed = min(a_speed,default_a_speed)
+        a_travel_speed = min(a_travel_speed,default_a_speed)
     if not a_accel_supported and "a_accel" in options:
         raise ValueError("Per-job A acceleration requires the updated Klipper scanner module to be loaded")
     a_accel = value("a_accel",.1,100_000,default_a_accel)
@@ -290,7 +297,7 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
         alternate_path_orientation=alternate,
         no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
         travel_margin=value("travel_margin",0,10),
-        a_travel_speed=value("a_travel_speed",.1,600,a_speed),
+        a_travel_speed=a_travel_speed,
         a_accel=a_accel,
         z_offset=value("z_offset",-10,10,0.),
         first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,0.),
