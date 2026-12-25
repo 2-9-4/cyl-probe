@@ -9,10 +9,14 @@ bands add overlapping circumferential strokes at both axial ends on every
 layer.
 
 A connected theta spiral is treated as a theta path for layer selection.
-Its angles remain unwrapped through compilation. The entire spiral must
+In LineStudio, set **Surface Grid → Theta path** to **Spiral** and enable
+**Join connected paths** on **Rotary Toolpath Output**, then upload the
+exported `.cylpath.json`. Its angles remain unwrapped through compilation.
+The entire spiral must
 fit the declared A-axis range after a whole-turn offset; the compiler
 rejects it when the range is insufficient. Anchor bands remain separate
-full rings. Check the preview and machine limits before using a long spiral. No arbitrary filled solids, variable extrusion width, intersection
+full rings. Check the preview and machine limits before using a long spiral.
+No arbitrary filled solids, variable extrusion width, intersection
 compensation or arbitrary curved toolpaths are generated.
 
 ## Reproduce offline
@@ -390,8 +394,10 @@ satisfied. A planner pass alone leaves all physical gates open.
 **Upload printable G-code** runs the stock planner audit with the chosen
 A junction speed and stores an executable file in Moonraker's
 `cyl-probe-prints` directory. Start it from the printer dashboard after
-preparing the fixture. Hotend and bed temperatures apply when the file
-starts. A bed target of zero leaves the bed heater off. The filament
+preparing the fixture. The print waits for the first-layer hotend and bed
+targets at startup. Optional later-layer targets apply when layer 2 begins
+without pausing the job to wait for them. Blank later-layer fields keep the
+first-layer targets. A bed target of zero turns the bed heater off. The filament
 flow ratio takes precedence over the percentage field and scales
 deposition without changing retraction and prime.
 

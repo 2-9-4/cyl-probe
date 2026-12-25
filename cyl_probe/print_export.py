@@ -3,12 +3,14 @@ import math
 from .toolpath_preview import parse_gcode
 
 
-def executable_gcode(text, model, hotend, bed, junction=10, a_accel=None):
+def executable_gcode(text, model, hotend, bed, junction=10, a_accel=None, *,
+                     later_hotend=None, later_bed=None):
     records = parse_gcode(text, model)
     _, _, z, a = records[0].axes
     body = []
     previous = records[0].axes
     record_index = 0
+    layer = 1
     for line in text.splitlines():
         if not line.startswith(";DRY "):
             continue
@@ -16,6 +18,12 @@ def executable_gcode(text, model, hotend, bed, junction=10, a_accel=None):
         if command.startswith("G1 "):
             record = records[record_index]
             record_index += 1
+            if layer == 1 and record.layer > 1:
+                layer = record.layer
+                if later_hotend is not None and later_hotend != hotend:
+                    body.append(f"M104 S{later_hotend:g}")
+                if later_bed is not None and later_bed != bed:
+                    body.append(f"M140 S{later_bed:g}")
             if record.kind == "print":
                 if record.surface_distance is None:
                     raise ValueError("Rotary print move is missing its material distance")

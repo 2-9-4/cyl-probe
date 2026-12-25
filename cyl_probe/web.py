@@ -426,11 +426,16 @@ class Handler(BaseHTTPRequestHandler):
                 moonraker = server.profiles.moonraker
                 require_printable_surface_moves(moonraker.rotary_limits())
                 settings = moonraker.planner_settings()
-                hotend = number(options.get("hotend"),"Hotend temperature",
-                                settings["extruder"]["min_extrude_temp"],
-                                settings["extruder"]["max_temp"])
-                bed = number(options.get("bed",0),"Bed temperature",0,
-                             settings["bed"].get("max_temp",0))
+                hotend_min = settings["extruder"]["min_extrude_temp"]
+                hotend_max = settings["extruder"]["max_temp"]
+                bed_max = settings["bed"].get("max_temp",0)
+                hotend = number(options.get("hotend"),"First-layer hotend temperature",
+                                hotend_min,hotend_max)
+                bed = number(options.get("bed",0),"First-layer bed temperature",0,bed_max)
+                later_hotend = number(options.get("later_hotend",hotend),
+                                      "Later-layer hotend temperature",hotend_min,hotend_max)
+                later_bed = number(options.get("later_bed",bed),
+                                   "Later-layer bed temperature",0,bed_max)
                 junction = number(options.get("junction",10),"A junction speed",0,100)
                 report = server.estimate(gcode,expected_profile,junction,a_accel)
                 if report["stock_rejections"]:
@@ -440,7 +445,8 @@ class Handler(BaseHTTPRequestHandler):
                 if fingerprint(model) != expected_profile:
                     raise ValueError("The active profile changed. Compile the cylinder path again.")
                 dry_gcode = gcode.decode()
-                output = executable_gcode(dry_gcode,model,hotend,bed,junction,a_accel)
+                output = executable_gcode(dry_gcode,model,hotend,bed,junction,a_accel,
+                                          later_hotend=later_hotend,later_bed=later_bed)
                 output = preserve_header_metadata(dry_gcode,output)
                 path = moonraker.upload(filename.replace(".dry.gcode",".gcode"),
                                        output.encode(),"cyl-probe-prints")

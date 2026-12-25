@@ -294,3 +294,47 @@ paths 116 and 117 meet at S=34.729774 mm and theta 0°/360°. LineStudio can emi
 such a stroke as a single polyline with unwrapped theta, shifting the
 continuation by a whole turn. This retains the geometry through the seam.
 Physical seam appearance and motion have not been validated.
+
+In the active print inspected on 2026-12-25, the executable file already had
+zero overtravel. Reconstructing its first-layer axial paths from XYZA yielded
+the same stroke counts as the source at all 401 sampled stations within
+±5° of the seam. The seam sector contained four to seven crossings per
+station, averaging 5.42, within the range of the other angular sectors.
+No interior first-layer stroke started within 0.05° of the wrap on this job.
+The previously identified source fragments therefore do not establish the
+cause of the visible buildup in this print.
+
+The active file alternates axial body paths on layers 1 and 3 with theta body
+paths on layers 2 and 4. All four layers start with circumferential cuffs.
+Reconstructed paths of the same orientation match between layers to within
+0.001 mm in the axial and circumferential coordinates. At the layer-3
+boundary the file retains the previous A position, lifts, and commands a
+175.982° A-only reposition before the first cuff. It contains no A reset or
+re-registration at layer changes. Reported positions represent commanded
+coordinates. The inspection could not establish physical A registration
+during the print.
+
+The owner requested raising the manual stepper's rotary acceleration from
+30 to 1200°/s². The committed private config was deployed with its file hash
+verified. The config commit also reconciled existing live probe settings and
+rotary current into Git. Klipper remained on the same process and continued
+the active print. The on-disk acceleration and staged surface junction
+update become active after the owner's service restart. The new travel
+acceleration has yet to be tested on the fixture.
+
+## LineStudio spiral and layer temperatures
+
+LineStudio commit `38ac6d5` exports the continuous theta spiral as a
+single unwrapped path. The slicer carries its winding through compilation,
+clips it at the cuff boundaries, and keeps the cuffs as separate rings.
+Both bundled moiré outputs were regenerated at the supplied job's frustum
+dimensions and compiled with the captured diagnostic fit. The clipped
+spirals deposited for 92.894 and 93.178 turns without travel or retraction
+inside either spiral. The offline Klipper planner accepted both files.
+This does not qualify the long rotary winding or physical clearance.
+
+Printable upload now accepts separate first-layer and later-layer targets
+for the hotend and bed. The first targets are used for startup heating.
+Layer 2 sets the subsequent targets without waiting at the cuff. The web
+integration test checks the target transition and rejects out-of-range
+later-layer temperatures.

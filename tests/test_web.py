@@ -40,9 +40,13 @@ class FakeMoonraker:
     def rotary_limits(self):
         return {"a_speed":60.,"a_accel":1200.,"radius":60.,"print_accel_override":True}
 
-    def upload(self, filename, gcode):
+    def planner_settings(self):
+        return {"extruder": {"min_extrude_temp":170,"max_temp":270},
+                "bed": {"max_temp":110}}
+
+    def upload(self, filename, gcode, directory="cyl-probe-dry-runs"):
         self.uploaded.append((filename,gcode))
-        return "cyl-probe-dry-runs/" + filename
+        return directory + "/" + filename
 
 
 def test_print_options_expose_rotary_travel_anchor_and_z_controls():
@@ -109,7 +113,7 @@ def test_old_loaded_scanner_keeps_slicer_compatible_without_accel_override():
                       a_accel_supported=False)
 
 
-def test_preview_and_upload_with_latest_scan(tmp_path):
+def test_preview_and_upload_with_latest_scan(tmp_path, monkeypatch):
     moonraker = FakeMoonraker()
     saved_path = tmp_path/"profile.json"
     profiles = Profiles(saved_path,moonraker)
@@ -153,6 +157,25 @@ def test_preview_and_upload_with_latest_scan(tmp_path):
             assert b";DRY M106 S64 ; layer=1\n" in customized_gcode
             assert b";DRY M106 S153 ; layer=2\n" in customized_gcode
             assert customized_gcode.endswith(b";DRY M107\n; END DRY RUN\n")
+            monkeypatch.setattr(server,"estimate",lambda *args: {"stock_rejections":{}})
+            upload_url = base+"/jobs/"+customized["job"]+"/upload-print"
+            temp = {"hotend":215,"bed":55,"later_hotend":205,"later_bed":0}
+            headers["Content-Type"] = "application/json"
+            for invalid in ({"later_hotend":169},{"later_bed":111}):
+                with pytest.raises(HTTPError,match="400"):
+                    urlopen(Request(upload_url,data=json.dumps({**temp,**invalid}).encode(),
+                                    headers=headers))
+            assert len(moonraker.uploaded)==1
+            with urlopen(Request(upload_url,data=json.dumps(temp).encode(),
+                                 headers=headers)) as response:
+                assert json.load(response)["path"].startswith("cyl-probe-prints/grid-")
+            printed = moonraker.uploaded[-1][1]
+            assert b"M190 S55\nM109 S215\n" in printed
+            change = b"M104 S205\nM140 S0\n"
+            assert printed.count(change)==1
+            before,after = printed.split(change)
+            assert b"CYL_G1 " in before and b"CYL_G1 " in after
+            assert b"M106 S153 ; layer=2\n" in before
         finally:
             server.shutdown()
             thread.join()

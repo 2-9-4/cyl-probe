@@ -110,8 +110,10 @@ PAGE = """<!doctype html>
     <fieldset>
       <legend>Printable upload</legend>
       <div class="controls">
-        <label>Hotend (°C)<input id="hotend" type="number" min="1" step="any"></label>
-        <label>Bed (°C)<input id="bed" type="number" min="0" step="any" value="0"></label>
+        <label>First-layer hotend (°C)<input id="hotend" type="number" min="1" step="any" required></label>
+        <label>First-layer bed (°C)<input id="bed" type="number" min="0" step="any" value="0" required></label>
+        <label>Later-layer hotend (°C)<input id="laterHotend" type="number" min="1" step="any" placeholder="Same as first layer"></label>
+        <label>Later-layer bed (°C)<input id="laterBed" type="number" min="0" step="any" placeholder="Same as first layer"></label>
         <button id="uploadPrint" type="button">Upload printable G-code</button>
       </div>
       <p id="startPose"></p>
@@ -276,16 +278,18 @@ el("upload").addEventListener("click", async () => {
 });
 el("uploadPrint").addEventListener("click", async () => {
   const selectedJob = job;
-  if (!el("hotend").value || !el("hotend").reportValidity() || !el("bed").reportValidity()) {
-    el("status").textContent = "Enter a hotend temperature and a valid bed temperature.";
+  if (!["hotend", "bed", "laterHotend", "laterBed"].every(id => el(id).reportValidity())) {
     return;
   }
   el("uploadPrint").disabled = true;
   el("status").textContent = "Checking Klipper moves and preparing printable G-code…";
   try {
     const corner = el("compile").elements.namedItem("a_junction_speed").value;
+    const temperatures = {hotend: Number(el("hotend").value), bed: Number(el("bed").value)};
+    if (el("laterHotend").value !== "") temperatures.later_hotend = Number(el("laterHotend").value);
+    if (el("laterBed").value !== "") temperatures.later_bed = Number(el("laterBed").value);
     const data = await request(selectedJob + "/upload-print", {method: "POST",
-      body: JSON.stringify({hotend: Number(el("hotend").value), bed: Number(el("bed").value),
+      body: JSON.stringify({...temperatures,
                             junction: corner === "" ? 10 : Number(corner)})});
     if (job === selectedJob) el("status").textContent = "Uploaded " + data.path;
   } catch (err) {
