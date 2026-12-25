@@ -443,3 +443,26 @@ experiments, not qualified printer settings.
 
 Actual tracking, contact, adhesion, release and clearance need physical
 verification. No heater, homing, print, probing or motion command was sent.
+
+## Deployment with Klipper left running (2026-12-25)
+
+Public code through `44d3b24` was fast-forwarded on the Pi. The installed
+scanner symlink and SHA-256 matched the development checkout. The private
+config repo first absorbed live-only speed and driver settings. A separate
+commit enabled the fast subset and 2 mm approach margin. The live file
+was replaced only after its previous hash was rechecked. The installed
+hash matches the pushed config. The latest 180-point scan used for replay
+was absent from the existing CSV archives. It was saved under the private
+data directory as `scan-180-db241e00.csv` and verified against all rows.
+
+Only the idle web service was restarted. Its 180-point profile was retained.
+A 50-turn test on the Pi returned one continuous deposition run and 205
+fully commented records including travel. A separate Python process on
+the Pi ran the staged scanner's dry report against the on-disk config and
+reported numerical bounds PASS. Klipper PID 67586 remained unchanged,
+printing, with the old 180-point plan in memory. The 96-point plan awaits
+the owner's service restart while idle and attended clearance checks.
+
+All 129 local tests passed with the exact Klipper checkout and loopback
+integration enabled. CLI simulate, fit, fast plan, compile and preview
+generation passed. Browser scripts passed Node syntax checks.

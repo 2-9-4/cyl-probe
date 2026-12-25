@@ -10,7 +10,7 @@ Current implementation: numerical joint model, CSV CLI, dry scan plan, synthetic
 
 Commissioning state: the owner completed a 252-point scan after the earlier 224-point scan was rejected for insufficient collar coverage. The new scan passed the diagnostic gates. Axial holdouts from that scan gave 0.0564 mm RMS and 0.1347 mm maximum radial error. See docs/COMMISSIONING.md for the measured angular pattern, shorter-scan replay and proposed independent validation. Do not change `transition_x` just to move an outer scan station. Probeable end limits and the physical transition are separate geometry. No printing has been qualified.
 
-The original 252-point scan and the latest 180-point scan are archived at `~/cyl-probe-data/scan-252.csv` and `~/cyl-probe-data/scan-180.csv` on the printer. The deployed scanner is disarmed and unhomed, with A unregistered, and the active 180-point plan passed its numerical dry run. Intermediate sweeps still need operator review. The earlier 224-point longer-nozzle CSV is saved at `/home/pi/printer_data/gcodes/cyl_probe_scan_long_nozzle.csv`. The Pi preview service listens on all interfaces at port 8086 and accepts the printer's private IP or `voron.local` Host name. It has no login; keep it on the trusted LAN and do not forward the port. See docs/OPERATIONS.md for the deployment workflow.
+The earlier 252- and 180-point references are archived at `~/cyl-probe-data/scan-252.csv` and `~/cyl-probe-data/scan-180.csv` on the printer. The latest 180-point reference for the fast scan replay is `~/cyl-probe-data/scan-180-db241e00.csv`. Intermediate sweeps still need operator review. The earlier 224-point longer-nozzle CSV is saved at `/home/pi/printer_data/gcodes/cyl_probe_scan_long_nozzle.csv`. The Pi preview service listens on all interfaces at port 8086 and accepts the printer's private IP or `voron.local` Host name. It has no login; keep it on the trusted LAN and do not forward the port. See docs/OPERATIONS.md for the deployment workflow.
 
 Keep docs updated with decisions, assumptions, actual test results and remaining blockers. Prefer small commits, reproducible fixtures and explicit failure modes. Do not add machine-specific pins, absolute coordinates, or unreviewed motor settings.
 
@@ -18,26 +18,24 @@ Compatibility update: legacy Klipper commit 0532a41c752df66f149cf55d779072f420ee
 
 Runtime setup: user confirmed QGL cannot run after mounting and PLA mandrel requires cold probing. Installed config declares fixture installed, cold probing, reverse-X stations and explicit safe G28 allowance; scanner leaves QGL/mesh/print/native probe guards active. G28 ends at X175 Y175 Z10; separately verified moves Z175 then X235 Y25. Runtime values are volatile until manually copied into config.
 
-The owner approved a Klipper restart on 2026-12-24 after the cuff preview
-correction. The latest public code commit `5e7f375` is deployed on the Pi,
-including the GitHub first-layer/alternating-orientation update. The preview
-service is active on port 8086. Cuff rings run before other paths on each
-layer; axial paths use the configured cuff overlap, theta loops inside cuffs
-are removed, other paths stop half a bead width before the cuff, and the
-preview samples rotary moves so full rings render as contours. See
-`docs/COMMISSIONING.md` for the deployment and verification record.
+## Staged scanner and live preview (2026-12-25)
 
-After the owner-approved restart, Moonraker reports Klipper `ready` with
-process ID 43791 and `homed_axes` empty. Scanner status is disarmed with 180
-points and index 0; the fixture remains installed, cold probing is enabled,
-fixture G28 is allowed, and the scanner reports A speed 600°/s and acceleration
-1200°/s². Extruder and bed targets are 0°C. No homing or physical motion was
-issued after restart. A is unregistered and XYZ are unhomed; the owner must
-perform the next safe start. No printing has been qualified. The offline suite
-passed 88 tests, with the socket-binding preview test excluded because the
-workspace sandbox blocks local listener binding. The exact Klipper checkout
-could not be fetched locally, so the updated native planner rate evaluator has
-not yet been run on the large jobs.
+The Pi has the scanner and slicer changes through code commit `44d3b24`.
+The owner explicitly deferred the Klipper service restart. At deployment
+a print was active and the running scanner still reported 180 points.
+The committed private scanner config on disk enables the 96-point plan
+with a 2 mm approach margin. It preserves live rotary and driver settings.
+Check current status before any further work. The operator controls the
+next restart, rehome and physical registration. Repeat the dry run and
+review the capped collar approach, miss endpoints and entire sweep before
+arming. No physical test of the fast plan has been performed.
+
+The independently restarted web slicer offers spiral cuffs and a separate
+single-wall mode that replaces artwork. The default keeps the imported
+artwork. First layer flow and height inherit regular values until changed,
+and the extra radial gap defaults to zero. All 129 offline tests passed
+including the native planner and loopback web tests. See
+`docs/COMMISSIONING.md` for replay results and limitations.
 
 ## Printer access, config Git and deployment
 
