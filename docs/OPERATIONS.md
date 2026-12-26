@@ -1,5 +1,9 @@
 # Development, printer access, and deployment
 
+[Reusable rotary jobs](REUSABLE_JOBS.md) can be prepared before scanning.
+The Klipper companion fits the selected scan and checks the complete
+machine path at each start. Fixed XYZA exports remain available.
+
 This is the handoff for routine work on the cyl-probe code, the Pi preview
 service, and the Klipper scanner extra. The preview service and Klipper are
 separate processes. A web-only update must not restart Klipper.
@@ -57,8 +61,7 @@ To confirm which fit a job uses:
 
 The compiler output used by the interactive preview is fully commented
 `DRY` G-code. **Upload dry-run G-code** stores it under Moonraker's
-`cyl-probe-dry-runs/` directory and does not start a print. **Upload printable
-G-code** validates the file with the offline Klipper planner and stores an
+`cyl-probe-dry-runs/` directory and does not start a print. **Upload fixed G-code** validates the file with the offline Klipper planner and stores an
 executable file under `cyl-probe-prints/`; it still does not start the print.
 The operator stages the displayed pose, runs `CYL_PRINT_ARM CONFIRM=1`, then
 starts the uploaded file from the printer UI. Do not treat a successful fit,

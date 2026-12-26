@@ -39,6 +39,7 @@ PAGE = """<!doctype html>
   button:disabled { opacity: .55; cursor: wait; }
   a { color: #0c5561; background: #e3f2f4; text-decoration: none; }
   #profile { margin: 0; color: #36566b; }
+  [hidden] { display: none !important; }
   #status { margin: 14px 0 0; overflow-wrap: anywhere; }
   #status:empty { display: none; }
   iframe { width: 100%; height: 900px; border: 1px solid #cedbe5; border-radius: 12px; background: white; }
@@ -147,11 +148,27 @@ PAGE = """<!doctype html>
             <label>Local clearance margin (mm)<input name="travel_margin" type="number" min="0" max="10" step="any" placeholder="Full clearance when blank"></label>
             <label>No Z hop for travels under (mm)<input name="no_hop_under_mm" type="number" min="0" max="100" step="any" value="8"></label>
           </div>
-          <p>Local clearance is calculated from the mandrel model for preview. Include extra clearance for fixtures and deposited material in the physical review.</p>
+          <p>Auto-placement may shift the design along the taper after a rescan. Select “Keep the file's axial position” to require the original stations. Include extra clearance for fixtures and deposited material in the physical review.</p>
           <p>When enabled, odd layers print theta wraps and even layers print axial strokes. Paths are assigned by their normalized S and angle spans, so small coordinate drift in the JSON does not put all paths on every layer.</p>
         </fieldset>
       </fieldset>
     </form>
+    <hr>
+    <fieldset id="portable">
+      <legend>Reusable rotary job</legend>
+      <div class="settings">
+        <label>First-layer hotend (°C)<input id="hotend" type="number" min="1" step="any" required></label>
+        <label>First-layer bed (°C)<input id="bed" type="number" min="0" step="any" value="0" required></label>
+        <label>Later-layer hotend (°C)<input id="laterHotend" type="number" min="1" step="any" placeholder="Same as first layer"></label>
+        <label>Later-layer bed (°C)<input id="laterBed" type="number" min="0" step="any" placeholder="Same as first layer"></label>
+      </div>
+      <p>Save the artwork and settings before scanning. Klipper recalculates the route, flow and feed from the selected scan at each start. Build preview above to inspect the current fit. Temperatures apply to both exports.</p>
+      <div class="controls">
+        <button id="portableDownload" type="button">Download reusable G-code</button>
+        <button id="portableUpload" type="button" disabled>Upload reusable G-code</button>
+      </div>
+      <p id="portableState">Checking Klipper support…</p>
+    </fieldset>
     <p id="status" role="status"></p>
   </section>
   <section id="result" hidden>
@@ -166,18 +183,12 @@ PAGE = """<!doctype html>
       <a id="download">Download G-code</a>
     </div>
     <p id="audit" role="status"></p>
-    <fieldset>
-      <legend>Printable upload</legend>
-      <div class="controls">
-        <label>First-layer hotend (°C)<input id="hotend" type="number" min="1" step="any" required></label>
-        <label>First-layer bed (°C)<input id="bed" type="number" min="0" step="any" value="0" required></label>
-        <label>Later-layer hotend (°C)<input id="laterHotend" type="number" min="1" step="any" placeholder="Same as first layer"></label>
-        <label>Later-layer bed (°C)<input id="laterBed" type="number" min="0" step="any" placeholder="Same as first layer"></label>
-        <button id="uploadPrint" type="button">Upload printable G-code</button>
-      </div>
+    <fieldset id="fixedExport">
+      <legend>Fixed XYZA export for this preview</legend>
+      <button id="uploadPrint" type="button">Upload fixed G-code</button>
       <p id="startPose"></p>
     </fieldset>
-    <p>Upload stores the commented G-code in Moonraker.</p>
+    <p>Uploads store files in Moonraker for manual start.</p>
   </section>
   <iframe id="preview" title="Toolpath preview" hidden></iframe>
 </main>
@@ -206,7 +217,7 @@ updateMode();
 
 // Keep all values, including temporarily disabled controls and blank overrides.
 const settingFields = new Map(
-  [...document.querySelectorAll('#compile input[type="number"], #compile input[type="checkbox"], #result input[type="number"]')]
+  [...document.querySelectorAll('#compile input[type="number"], #compile input[type="checkbox"], #portable input[type="number"]')]
     .map(input => [input.name || input.id, input]));
 const settingsSchema = "cyl-probe-settings-v1";
 function settingsText() {
@@ -292,6 +303,10 @@ function showProfile(p) {
       ` · ${p.points} points · ${p.rms_mm.toFixed(3)} mm RMS · transition X ${p.transition_x_mm.toFixed(3)} mm`;
   el("profile").textContent = p.message + details;
   if (p.defaults) {
+    el("portableUpload").disabled = !p.portable_jobs;
+    el("portableState").textContent = p.portable_jobs ?
+      "Use a completed scan or CYL_SCAN_LOAD. Stage and review the route before CYL_PRINT_ARM CONFIRM=1. For a fresh attended scan, add SCAN_FIRST=1 after the cold point test. This includes a return to A0 at clearance. Upload never starts a print." :
+      "Download is available now. Reusable jobs require the updated Klipper module before upload or use.";
     for (const [key, value] of Object.entries(p.defaults)) {
       const control = el("compile").elements.namedItem(key);
       if (control) control.placeholder = value;
@@ -354,15 +369,63 @@ async function request(url, options) {
 
 request("/api/profile").then(showProfile).catch(err => { el("profile").textContent = err.message; });
 
+function jobOptions() {
+  const options = {};
+  for (const [key, value] of new FormData(el("compile"))) {
+    if (value !== "") options[key] = value === "on" ? true : Number(value);
+  }
+  return options;
+}
+
+function printTargets() {
+  const corner = el("compile").elements.namedItem("a_junction_speed").value;
+  const t = {hotend: Number(el("hotend").value), bed: Number(el("bed").value),
+             junction: corner === "" ? 10 : Number(corner)};
+  if (el("laterHotend").value !== "") t.later_hotend = Number(el("laterHotend").value);
+  if (el("laterBed").value !== "") t.later_bed = Number(el("laterBed").value);
+  return t;
+}
+
+async function portable(upload) {
+  if (busy || !el("compile").reportValidity() ||
+      !["hotend","bed","laterHotend","laterBed"].every(id => el(id).reportValidity())) return;
+  const file = el("job").files[0];
+  const name = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+  const args = {method: "POST", body: file, headers: {"X-Job-Name": name,
+    "X-Print-Options": JSON.stringify(jobOptions()), "X-Print-Targets": JSON.stringify(printTargets())}};
+  busy = true;
+  el("inputs").disabled = true;
+  el("status").textContent = "Preparing reusable job…";
+  try {
+    if (upload) {
+      const data = await request("/api/upload-portable", args);
+      el("status").textContent = `Uploaded ${data.path}. Stage at Z${data.start_z} and physically indexed A${data.start_a}.`;
+    } else {
+      const response = await fetch("/api/portable", args);
+      if (!response.ok) throw new Error((await response.json()).error);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = name.replace(/\\.cylpath\\.json$/i, "") + ".rotary.gcode";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      el("status").textContent = "Reusable job saved. Fit and planner checks run at print start.";
+    }
+  } catch (err) {
+    el("status").textContent = err.message;
+  } finally {
+    busy = false;
+    el("inputs").disabled = false;
+  }
+}
+el("portableDownload").onclick = () => portable(false);
+el("portableUpload").onclick = () => portable(true);
+
 el("compile").addEventListener("submit", async event => {
   event.preventDefault();
   if (busy) return;
   const file = el("job").files[0];
   if (!file) return;
-  const options = {};
-  for (const [key, value] of new FormData(el("compile"))) {
-    if (value !== "") options[key] = value === "on" ? true : Number(value);
-  }
+  const options = jobOptions();
   busy = true;
   el("inputs").disabled = true;
   el("chooseJson").disabled = true;
@@ -382,11 +445,14 @@ el("compile").addEventListener("submit", async event => {
       `Single helical wall · ${data.vase_pitch_mm} mm per turn · artwork and cuffs replaced` +
       (data.vase_pitch_mm > data.bead_width_mm ? " · Open winding, pitch exceeds bead width" : "");
     const placement = data.axial_placement;
-    const shift = placement.shift ? ` · shifted ${placement.shift.toFixed(2)} mm to fit the measured taper` : "";
+    const shift = placement.shift ? ` · shifted ${placement.shift.toFixed(2)} mm to fit the preview taper` : "";
     el("placement").textContent = `Axial placement from the large end · ${placement.start.toFixed(2)}–${placement.end.toFixed(2)} mm${shift}`;
     el("startPose").textContent = `Stage at Z${data.start_z} and physically indexed A${data.start_a}. Review the route and run CYL_PRINT_ARM CONFIRM=1 before starting the file in the printer dashboard.`;
-    el("audit").textContent = data.surface_junctions ? "" :
+    el("audit").textContent = data.nominal ? "Nominal geometry only. Rebuild after scanning to review actual placement." :
+      data.surface_junctions ? "" :
       "Running Klipper uses XYZ-only corners. Estimate with Klipper to check for slowdowns inside rotary paths.";
+    el("fixedExport").hidden = data.nominal;
+    el("upload").hidden = data.nominal;
     el("estimate").hidden = !data.planner_available;
     el("preview").src = job + "/preview";
     el("download").href = job + "/download";
@@ -475,13 +541,8 @@ el("uploadPrint").addEventListener("click", async () => {
   el("uploadPrint").disabled = true;
   el("status").textContent = "Checking Klipper moves and preparing printable G-code…";
   try {
-    const corner = el("compile").elements.namedItem("a_junction_speed").value;
-    const temperatures = {hotend: Number(el("hotend").value), bed: Number(el("bed").value)};
-    if (el("laterHotend").value !== "") temperatures.later_hotend = Number(el("laterHotend").value);
-    if (el("laterBed").value !== "") temperatures.later_bed = Number(el("laterBed").value);
     const data = await request(selectedJob + "/upload-print", {method: "POST",
-      body: JSON.stringify({...temperatures,
-                            junction: corner === "" ? 10 : Number(corner)})});
+      body: JSON.stringify(printTargets())});
     if (job === selectedJob) el("status").textContent = "Uploaded " + data.path;
   } catch (err) {
     if (job === selectedJob) el("status").textContent = err.message;

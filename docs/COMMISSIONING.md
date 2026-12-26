@@ -544,3 +544,34 @@ zero, both overrides at 100% and the scanner disarmed at index zero. No
 print upload, G-code command, heater change or motion was issued. The
 operator still needs to verify clearance and establish homing and physical
 rotary registration before use.
+
+## Scan-independent rotary jobs (2026-12-26)
+
+The new [reusable job](REUSABLE_JOBS.md) stores material artwork and
+process settings. A companion loaded by the scanner runs the existing
+compiler and native planner audit in a separate process before print
+heating. Print startup uses the selected scan rows. A saved web preview
+cannot supply missing calibration.
+
+The same byte-identical two-layer moiré A file was replayed with the
+current numeric planner snapshot and Klipper revision
+`9ef7a5b018ce7e5c35ea1a5f25ffe332d9bf9247`. Both runs passed native
+lookahead without rejections.
+
+| Scan | Fit RMS mm | Axial shift mm | Deposition moves |
+| --- | ---: | ---: | ---: |
+| Current 96 | 0.0479 | 0.000 | 64,318 |
+| Archived 180 | 0.0520 | 14.276 | 64,276 |
+
+The fitted radii differed enough to trigger automatic placement on the
+older scan. Lock the file's axial stations if a shift would be unacceptable.
+A separate four-layer 180-point replay passed with 128,548 deposition
+moves. These are simulated commands. The fit residuals are in-sample.
+
+All 162 tests passed locally, including the exact Klipper virtual SD work
+loop, G-code dispatch and coordinate handling, real worker process and
+native planner with simulated hardware. Cases include failed probing,
+interruption, corruption, partial scans, cancellation and wrong staging.
+Firefox exercised the reusable download, preview and settings round trip.
+Physical scan-to-print clearance, the return sweep to A0, first-layer
+contact, throughput and print quality need attended validation.

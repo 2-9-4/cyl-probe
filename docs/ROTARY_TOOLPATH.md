@@ -1,5 +1,9 @@
 # Offline rotary grid toolpaths — diagnostic only
 
+[Reusable rotary jobs](REUSABLE_JOBS.md) can be prepared before scanning.
+The Klipper companion fits the selected scan and checks the complete
+machine path at each start. Fixed XYZA exports remain available.
+
 This compiler supports repeated radial layers of stroke grids, not
 arbitrary 3D slicing. The LineStudio Rotary Toolpath Output node exports
 the machine-independent cylpath-v1 contract. Each shell is a separate job.

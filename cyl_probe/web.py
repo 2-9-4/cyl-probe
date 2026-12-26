@@ -1,12 +1,12 @@
 """Trusted-LAN rotary preview, planner estimates and operator-started uploads."""
 import argparse
 from collections import OrderedDict
-from dataclasses import replace
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
 import math
+import numpy as np
 from pathlib import Path
 import re
 import socket
@@ -20,8 +20,12 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .calibration import fit_machine
+from .geometry import Model
+from .portable import encode_job, job_parameters
 from .print_export import executable_gcode
-from .toolpath import Process, compile_job, fit_design_placement, job_from_dict, limits_from_dict, model_from_profile, number, read_object
+from .planner_settings import planner_settings
+from .print_options import print_options, print_targets
+from .toolpath import compile_job, fit_design_placement, job_from_dict, limits_from_dict, model_from_profile, number, read_object
 from .toolpath_preview import (fingerprint, html_from_data, preserve_header_metadata,
                                preview_data)
 from .web_page import PAGE
@@ -50,7 +54,8 @@ class Moonraker:
 
     def rotary_limits(self):
         status = self.request(
-            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,radius,print_accel_override,surface_junctions")["status"]
+            "/printer/objects/query?cyl_probe_scan=a_speed,a_accel,radius,print_accel_override,surface_junctions,"
+            "portable_jobs,axial_direction,transition_x,shaft_y,shaft_z,taper_angle")["status"]
         return status["cyl_probe_scan"]
 
     def planner_settings(self):
@@ -59,28 +64,7 @@ class Moonraker:
             "max_velocity,max_accel,minimum_cruise_ratio,square_corner_velocity"
             "&cyl_probe_scan=a_speed,a_accel,radius,surface_junctions"
         )["status"]
-        config = status["configfile"]["settings"]
-        head = status["toolhead"]
-        def fields(section, keys):
-            source = config[section]
-            return {key:source[key] for key in keys.split() if key in source}
-
-        planner_keys = ("max_velocity","max_accel","minimum_cruise_ratio","square_corner_velocity")
-        printer = fields("printer"," ".join((*planner_keys,"kinematics","max_z_velocity","max_z_accel")))
-        printer.update({key:head[key] for key in planner_keys if key in head})
-        scanner = status["cyl_probe_scan"]
-        rotary_name = config.get("cyl_probe_scan",{}).get("rotary_stepper","rotary")
-        rotary = dict(fields("manual_stepper "+rotary_name,"position_min position_max accel"),
-                      limit_velocity=scanner["a_speed"],
-                      limit_accel=scanner["a_accel"],
-                      surface_radius_max=scanner["radius"],
-                      surface_junctions=scanner.get("surface_junctions") is True)
-        extruder = fields("extruder","nozzle_diameter filament_diameter max_extrude_cross_section "
-                         "max_extrude_only_distance max_extrude_only_velocity max_extrude_only_accel "
-                         "instantaneous_corner_velocity min_extrude_temp max_temp")
-        return dict(printer=printer,extruder=extruder,rotary=rotary,
-                    bed=fields("heater_bed","max_temp") if "heater_bed" in config else {},
-                    xyz_limits=list(zip(head["axis_minimum"][:3],head["axis_maximum"][:3])))
+        return planner_settings(status)
 
     def upload(self, filename, gcode, directory="cyl-probe-dry-runs"):
         boundary = uuid4().hex
@@ -146,6 +130,17 @@ class Profiles:
             return self.profile,self.note
 
 
+def nominal_model(rotary):
+    """Preview only. Never install the seed as a calibration."""
+    direction = rotary.get("axial_direction")
+    if direction not in (1, -1):
+        raise ValueError("Preview requires a scan or configured scanner geometry")
+    x,y,z = (number(rotary.get(key), key) for key in ("transition_x","shaft_y","shaft_z"))
+    slope = math.tan(math.radians(number(rotary.get("taper_angle"), "taper", .01, 44.99)))
+    radius = number(rotary["radius"], "radius", .01)
+    return Model(x*direction, np.array([y,z,0,0,0,0,0,0,0,radius,slope]), direction)
+
+
 class PreviewServer(ThreadingHTTPServer):
     def __init__(self, port, profiles, limits, klipper_tree=None, host="127.0.0.1"):
         self.profiles = profiles
@@ -166,11 +161,13 @@ class PreviewServer(ThreadingHTTPServer):
         try:
             self.profiles.refresh()
             profile,note = self.profiles.current()
-            if profile is None:
-                raise ValueError(note)
-            model = model_from_profile(profile)
-            job = job_from_dict(json.loads(body))
             rotary = self.profiles.moonraker.rotary_limits()
+            if profile is None:
+                model = nominal_model(rotary)
+                note = "Nominal preview only · no accepted scan"
+            else:
+                model = model_from_profile(profile)
+            job = job_from_dict(json.loads(body))
             accel_override_supported = rotary.get("print_accel_override") is True
             job,limits,process = print_options(
                 job,self.limits,options,default_a_speed=rotary["a_speed"],
@@ -197,7 +194,8 @@ class PreviewServer(ThreadingHTTPServer):
             stem = re.sub(r"[^a-zA-Z0-9_-]+","-",name.removesuffix(".cylpath.json")).strip("-")[:60]
             filename = f"{stem or 'grid'}-{job_id[:12]}.dry.gcode"
             with self.jobs_lock:
-                self.jobs[job_id] = (filename,gcode.encode(),preview,fingerprint(model),process.a_accel)
+                expected = fingerprint(model) if profile is not None else None
+                self.jobs[job_id] = (filename,gcode.encode(),preview,expected,process.a_accel)
                 while len(self.jobs)>1 and (len(self.jobs)>3 or
                         sum(len(item[1])+len(item[2]) for item in self.jobs.values())>MAX_JOB_CACHE):
                     self.jobs.popitem(last=False)
@@ -214,11 +212,14 @@ class PreviewServer(ThreadingHTTPServer):
                     "bead_width_mm":job.width,
                     "surface_junctions":rotary.get("surface_junctions") is True,
                     "peak_flow_mm3_s":summary["timing"]["peak_deposition_filament_mm_s"]*filament_area,
-                    "planner_available":self.klipper_tree is not None}
+                    "nominal":profile is None,
+                    "planner_available":profile is not None and self.klipper_tree is not None}
         finally:
             self.compile_slot.release()
 
     def estimate(self, gcode, expected_profile, corner=10., a_accel=None):
+        if expected_profile is None:
+            raise ValueError("Nominal previews cannot be used for a fixed machine job")
         if self.klipper_tree is None:
             raise ValueError("This server has no Klipper checkout for planner estimates")
         if not self.compile_slot.acquire(blocking=False):
@@ -257,89 +258,6 @@ class PreviewServer(ThreadingHTTPServer):
             raise ValueError("Klipper estimate exceeded 150 seconds") from error
         finally:
             self.compile_slot.release()
-
-
-def print_options(job, limits, options, *, default_a_speed=None, default_a_accel=None,
-                  a_accel_supported=True, printer=None):
-    if options is None:
-        options = {}
-    if not isinstance(options,dict):
-        raise ValueError("Print settings must be a JSON object")
-
-    def value(key, lo, hi, default=None):
-        return number(options[key],key,lo,hi) if key in options else default
-
-    def flag(key):
-        setting = options.get(key,False)
-        if type(setting) is not bool:
-            raise ValueError(f"{key} must be true or false")
-        return setting
-
-    printer = printer or {}
-    max_velocity = printer.get("max_velocity",math.inf)
-    vase_pitch = value("vase_pitch_mm",.05,230)
-    layers = value("layers",1,32,job.layers)
-    if layers != int(layers):
-        raise ValueError("layers must be integral")
-    height = value("layer_height",.05,1,job.height)
-    width = value("bead_width",height,3,job.width)
-    if width < height:
-        raise ValueError("bead width must be at least the layer height")
-    cuff = value("cuff_width_mm",0,(job.end-job.start)/2,job.anchor_ring_width)
-    if vase_pitch is not None:
-        cuff = 0.
-    job = replace(job,layers=int(layers),height=height,width=width,anchor_ring_width=cuff,
-                  speed=min(max_velocity,value("surface_speed",.1,300,job.speed)))
-    a_speed = value("a_speed",.1,600,
-                    default_a_speed if default_a_speed is not None else limits.a_speed)
-    a_travel_speed = value("a_travel_speed",.1,600,a_speed)
-    if default_a_speed is not None:
-        a_speed = min(a_speed,default_a_speed)
-        a_travel_speed = min(a_travel_speed,default_a_speed)
-    if not a_accel_supported and "a_accel" in options:
-        raise ValueError("Per-job A acceleration requires the updated Klipper scanner module to be loaded")
-    a_accel = value("a_accel",.1,100_000,default_a_accel)
-    if default_a_accel is not None and a_accel > default_a_accel+1e-9:
-        raise ValueError("A acceleration cannot exceed the currently registered Klipper limit")
-    limits = replace(limits,xyz_speed=min(max_velocity,value("xy_speed",.1,600,limits.xyz_speed)),
-                     z_speed=min(max_velocity,printer.get("max_z_velocity",math.inf),
-                                 value("z_speed",.1,30,limits.z_speed)),
-                     retract=value("retract_mm",0,5,limits.retract),
-                     retract_speed=value("retract_speed",.1,50,limits.retract_speed),
-                     a_speed=a_speed)
-    first_fan = value("first_layer_fan",0,100)
-    flow = value("flow_ratio",.01,2,value("flow_percent",1,200,100)/100)
-    process = Process(
-        flow=flow,
-        cuff_flow=value("cuff_flow_ratio",.01,2),
-        first_layer_cuff_flow=value("first_layer_cuff_flow_ratio",.01,2),
-        axial_link_mm=value("axial_link_mm",0,20,0.),
-        lock_cuff_seams=flag("lock_cuff_seams"),
-        max_flow=value("max_flow",.01,100),
-        first_layer_speed=min(max_velocity,value("first_layer_speed",.1,300,job.speed)),
-        first_layer_flow=value("first_layer_flow_ratio",.01,2),
-        first_layer_height=value("first_layer_height",.05,min(1.,width)),
-        release_gap=value("release_gap_mm",0,.3,0.),
-        crown_tolerance=value("crown_tolerance_mm",.002,.02,.01),
-        uniform_speed=flag("uniform_speed"),
-        spiral_cuffs=flag("spiral_cuffs"),
-        vase_pitch=vase_pitch,
-        vase_length=value("vase_length_mm",.05,230),
-        first_layer_fan=first_fan,
-        fan=value("fan",0,100,0. if first_fan is not None else None),
-        optimize_order=flag("optimize_order"),
-        alternate_path_orientation=flag("alternate_path_orientation"),
-        no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
-        travel_margin=value("travel_margin",0,10),
-        a_travel_speed=a_travel_speed,
-        a_accel=a_accel,
-        z_offset=value("z_offset",-10,10,0.),
-        first_layer_anchor_overtravel=value("anchor_overtravel_deg",0,90,0.),
-        cuff_anchor_distance=value(
-            "cuff_anchor_distance_mm",0,230,
-            min(job.width,job.anchor_ring_width) if job.anchor_ring_width else 0.),
-    )
-    return job,limits,process
 
 
 def profile_summary(profile, note):
@@ -417,6 +335,7 @@ class Handler(BaseHTTPRequestHandler):
             result = profile_summary(*self.server.profiles.current())
             limits = self.server.limits
             rotary = self.server.profiles.moonraker.rotary_limits()
+            result["portable_jobs"] = rotary.get("portable_jobs") is True
             result["defaults"] = {"xy_speed":limits.xyz_speed,"z_speed":limits.z_speed,
                                   "retract_mm":limits.retract,"retract_speed":limits.retract_speed,
                                   "a_speed":rotary["a_speed"],
@@ -440,13 +359,33 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_request() or self.headers.get("Origin") != "http://"+self.headers["Host"]:
             return self.send_error(403)
         try:
-            if self.path == "/api/compile":
+            if self.path in ("/api/compile", "/api/portable", "/api/upload-portable"):
                 size = int(self.headers.get("Content-Length","0"))
                 if not 0<size<=MAX_UPLOAD:
                     return self.send_json(413,{"error":"Choose a cylinder path file up to 8 MiB."})
                 name = self.headers.get("X-Job-Name","grid")
                 options = json.loads(self.headers.get("X-Print-Options","{}"))
-                result = self.server.compile(name,self.rfile.read(size),options)
+                body = self.rfile.read(size)
+                if self.path != "/api/compile":
+                    moon = self.server.profiles.moonraker
+                    rotary = moon.rotary_limits()
+                    settings = moon.planner_settings()
+                    source = json.loads(body)
+                    # No saved profile, nominal fit or cached preview is needed.
+                    recipe = dict(source=source, options=options,
+                                  targets=json.loads(self.headers["X-Print-Targets"]))
+                    _, limits, process, targets = job_parameters(recipe,self.server.limits,settings)
+                    output = encode_job(source, options, targets)
+                    stem = re.sub(r"[^a-zA-Z0-9_-]+","-",name.removesuffix(".cylpath.json"))[:60]
+                    filename = f"{stem or 'grid'}-{uuid4().hex[:12]}.rotary.gcode"
+                    if self.path == "/api/portable":
+                        return self.send(200,output,"text/plain; charset=utf-8",filename)
+                    if rotary.get("portable_jobs") is not True:
+                        raise ValueError("Load the updated Klipper module before uploading rotary jobs")
+                    path = moon.upload(filename, output, "cyl-probe-prints")
+                    return self.send_json(200, dict(path=path, start_z=limits.safe_z+process.z_offset,
+                                                    start_a=limits.initial_a))
+                result = self.server.compile(name,body,options)
                 return self.send_json(200,result)
             match = re.fullmatch(r"/jobs/([a-f0-9]{32})/estimate",self.path)
             if match:
@@ -468,18 +407,8 @@ class Handler(BaseHTTPRequestHandler):
                 moonraker = server.profiles.moonraker
                 require_printable_surface_moves(moonraker.rotary_limits())
                 settings = moonraker.planner_settings()
-                hotend_min = settings["extruder"]["min_extrude_temp"]
-                hotend_max = settings["extruder"]["max_temp"]
-                bed_max = settings["bed"].get("max_temp",0)
-                hotend = number(options.get("hotend"),"First-layer hotend temperature",
-                                hotend_min,hotend_max)
-                bed = number(options.get("bed",0),"First-layer bed temperature",0,bed_max)
-                later_hotend = number(options.get("later_hotend",hotend),
-                                      "Later-layer hotend temperature",hotend_min,hotend_max)
-                later_bed = number(options.get("later_bed",bed),
-                                   "Later-layer bed temperature",0,bed_max)
-                junction = number(options.get("junction",10),"A junction speed",0,100)
-                report = server.estimate(gcode,expected_profile,junction,a_accel)
+                targets = print_targets(options,settings)
+                report = server.estimate(gcode,expected_profile,targets["junction"],a_accel)
                 if report["stock_rejections"]:
                     raise ValueError("Klipper rejected moves in this job. Review the estimate.")
                 profile,_ = server.profiles.current()
@@ -487,8 +416,7 @@ class Handler(BaseHTTPRequestHandler):
                 if fingerprint(model) != expected_profile:
                     raise ValueError("The active profile changed. Compile the cylinder path again.")
                 dry_gcode = gcode.decode()
-                output = executable_gcode(dry_gcode,model,hotend,bed,junction,a_accel,
-                                          later_hotend=later_hotend,later_bed=later_bed)
+                output = executable_gcode(dry_gcode,model,a_accel=a_accel,**targets)
                 output = preserve_header_metadata(dry_gcode,output)
                 path = moonraker.upload(filename.replace(".dry.gcode",".gcode"),
                                        output.encode(),"cyl-probe-prints")
@@ -498,7 +426,7 @@ class Handler(BaseHTTPRequestHandler):
                 filename,gcode,_,expected_profile,_ = self.get_job(match[1])
                 self.server.profiles.refresh()
                 profile,_ = self.server.profiles.current()
-                if fingerprint(model_from_profile(profile)) != expected_profile:
+                if profile is None or fingerprint(model_from_profile(profile)) != expected_profile:
                     raise ValueError("The active profile changed. Compile the cylinder path again.")
                 gcode_path = self.server.profiles.moonraker.upload(filename,gcode)
                 return self.send_json(200,{"path":gcode_path})

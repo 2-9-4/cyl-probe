@@ -343,6 +343,13 @@ class CylProbeScan:
             ("CYL_G1",self.print_g1)):
             self.gcode.register_command(name,func)
 
+        # The installed extra is a symlink into the project checkout.
+        root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from klipper_extras.cyl_job import CylJob
+        self.job = CylJob(self, config.get("job_limits", "~/cyl-probe-data/web-limits.json"))
+
     def _validate_settings(self, values, complete=False):
         for name,attr,default,lo,hi in self.SETTINGS:
             v=values[name]
@@ -442,7 +449,7 @@ class CylProbeScan:
                      if self.points and self.index == len(self.points) else None)
         return dict(self.settings,armed=self.armed,
                     cold_probe_active=self.cold_probe_active,
-                    print_accel_override=True, surface_junctions=True,
+                    print_accel_override=True, surface_junctions=True, portable_jobs=True,
                     points=len(self.points),index=self.index,
                     completed_scan=self.loaded_scan or completed)
 
@@ -470,19 +477,26 @@ class CylProbeScan:
             ordinary = self.gcode.register_command(name,None)
             if ordinary is not None:
                 def pause_or_resume(gcmd,ordinary=ordinary,name=name):
-                    if self.print_corner is None:
+                    if self.print_corner is None and self.job.path is None:
                         return ordinary(gcmd)
                     native = self.printer.lookup_object("pause_resume")
                     return getattr(native,"cmd_"+name)(gcmd)
                 self.gcode.register_command(name,pause_or_resume)
 
     def print_arm(self,gcmd):
-        if self.print_corner is not None or self.armed or not self.fixture_installed:
+        scan_first = bool(gcmd.get_int("SCAN_FIRST",0,minval=0,maxval=1))
+        if (self.print_corner is not None or self.job.path is not None
+                or self.armed != scan_first or not self.fixture_installed):
             raise gcmd.error("Finish the current job or scan and declare the rotary fixture")
         if gcmd.get_int("CONFIRM",0) != 1:
             raise gcmd.error("CONFIRM=1 confirms the physical A reference and reviewed print route")
+        if scan_first and (not self.test_passed or self.index or self.rows or not self.cold_probe
+                           or self.point_only or self.legacy_rotary):
+            raise gcmd.error("Scan-first requires fresh cold arm, native A and passed point test")
+        self.job.scan_first = scan_first
         self.print_armed = True
-        gcmd.respond_info("Rotary print armed for one start")
+        gcmd.respond_info("Rotary print armed for one start" +
+                          (" including cold scan and return to A0" if scan_first else ""))
 
     def print_begin(self,gcmd):
         if not self.print_armed or self.print_corner is not None:
@@ -549,7 +563,9 @@ class CylProbeScan:
             raise gcmd.error(str(error))
 
     def _print_cancel(self,gcmd,ordinary):
-        if self.print_corner is None:
+        active_job = self.job.path is not None
+        self.job.abort()
+        if self.print_corner is None and not active_job:
             return ordinary(gcmd)
         self.printer.lookup_object("pause_resume").cmd_CANCEL_PRINT(gcmd)
         self.print_end(gcmd)
@@ -576,6 +592,8 @@ class CylProbeScan:
                 self.print_corner = None
 
     def invalidate(self,*args):
+        if getattr(self,"job",None) is not None:
+            self.job.abort()
         self.armed = False
         self.print_armed = False
         self._restore_print_limits()
@@ -873,6 +891,8 @@ class CylProbeScan:
             "CYL_TEST_POINT","",{"EXPECTED_Z":str(expected_z)}))
 
     def disarm(self,gcmd):
+        if getattr(self,"job",None) is not None and self.print_corner is None:
+            self.job.abort()
         self.armed = False
         gcmd.respond_info("CYL_DISARM: disarmed; no motion")
 

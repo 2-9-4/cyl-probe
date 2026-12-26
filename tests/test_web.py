@@ -41,7 +41,8 @@ class FakeMoonraker:
         return {"a_speed":60.,"a_accel":1200.,"radius":60.,"print_accel_override":True}
 
     def planner_settings(self):
-        return {"extruder": {"min_extrude_temp":170,"max_temp":270},
+        return {"printer": {}, "rotary": {"limit_velocity":60., "limit_accel":1200.},
+                "extruder": {"min_extrude_temp":170,"max_temp":270},
                 "bed": {"max_temp":110}}
 
     def upload(self, filename, gcode, directory="cyl-probe-dry-runs"):
@@ -239,3 +240,55 @@ def test_independent_flow_and_link_controls():
                     ("first_layer_cuff_flow_ratio",float("nan")),("lock_cuff_seams","off")):
         with pytest.raises(ValueError):
             print_options(job,limits,{**opts,key:bad})
+
+
+def test_reusable_export_before_scan_and_after_rescan(tmp_path):
+    from cyl_probe.portable import decode_job
+    moon = FakeMoonraker()
+    first = moon.scan
+    moon.scan = None
+    profiles = Profiles(tmp_path/"none.json",moon)
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    source = (EXAMPLES/"grid.cylpath.json").read_bytes()
+    with PreviewServer(0,profiles,limits) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            def post(action,hotend=210):
+                headers = {"Origin":base, "X-Job-Name":"art.cylpath.json",
+                           "X-Print-Options":json.dumps(dict(layers=2,release_gap_mm=.02)),
+                           "X-Print-Targets":json.dumps(dict(hotend=hotend,bed=0,junction=4))}
+                with urlopen(Request(base+"/api/"+action,data=source,headers=headers)) as r:
+                    return r.read()
+            output = post("portable")
+            assert not moon.uploaded and profiles.current()[0] is None
+            with pytest.raises(HTTPError,match="400"):
+                post("portable",300)
+            with pytest.raises(HTTPError,match="400"):
+                post("upload-portable")
+            assert not moon.uploaded
+            rotary = moon.rotary_limits()
+            moon.rotary_limits = lambda:dict(rotary,portable_jobs=True,axial_direction=1,
+                                              transition_x=115,shaft_y=150,shaft_z=75,taper_angle=5)
+            preview = json.loads(post("compile"))
+            assert preview["nominal"] and not preview["planner_available"]
+            assert profiles.current()[0] is None
+            with pytest.raises(HTTPError,match="400"):
+                urlopen(Request(base+"/jobs/"+preview["job"]+"/upload-print",
+                                data=b'{"hotend":210}',headers={"Origin":base}))
+            result = json.loads(post("upload-portable"))
+            assert result["start_z"] == limits.safe_z
+            assert result["path"].endswith(".rotary.gcode")
+            assert moon.uploaded[0][1] == output
+            moon.scan = first
+            profiles.refresh()
+            assert post("portable") == output
+            path = tmp_path/"test.gcode"
+            path.write_bytes(output)
+            recipe,_ = decode_job(path,output.splitlines()[0].split(b"=")[1].decode())
+            assert recipe["options"] == dict(layers=2,release_gap_mm=.02)
+            assert recipe["targets"]["junction"] == 4
+        finally:
+            server.shutdown()
+            thread.join()

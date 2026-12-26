@@ -1,5 +1,9 @@
 # cyl-probe
 
+[Reusable rotary jobs](docs/REUSABLE_JOBS.md) can be prepared before scanning.
+The Klipper companion fits the selected scan and checks the complete
+machine path at each start. Fixed XYZA exports remain available.
+
 Experimental rotary mandrel calibration and printing support for a removable Voron/CoreXY addon running Klipper. The goal is to print thin shells directly onto a tapered mandrel so they can slide off intact. Preserve normal XYZ/E printing; use upstream synchronized extra-axis support for printing rather than rewrite MCU firmware. Older Klipper versions can use independent manual stepper motion for calibration.
 
 ## Current status

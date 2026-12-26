@@ -44,6 +44,15 @@ def main():
         if cmd == "plan":
             q.add_argument("--fast-scan", action="store_true",
                            help="use the 96-point cardinal-angle subset")
+    q = sub.add_parser("portable", help="package a reusable rotary job without a scan or printer")
+    q.add_argument("job", type=Path)
+    q.add_argument("--hotend", type=float, required=True)
+    q.add_argument("--bed", type=float, default=0.)
+    q.add_argument("--later-hotend", type=float)
+    q.add_argument("--later-bed", type=float)
+    q.add_argument("--junction", type=float, default=10.)
+    q.add_argument("--options", type=Path, help="JSON object of process overrides")
+    q.add_argument("--output", required=True, type=Path)
     q = sub.add_parser("compile", help="compile non-executable rotary G-code for inspection")
     q.add_argument("job", type=Path)
     q.add_argument("--profile", required=True, type=Path)
@@ -77,7 +86,24 @@ def main():
             return 0
         if args.cmd not in ("audit","validate") and args.output.exists():
             raise ValueError("output already exists; choose a new path")
-        if args.cmd == "compile":
+        if args.cmd == "portable":
+            from .portable import encode_job
+            from .toolpath import read_object, job_from_dict, number
+            source = read_object(args.job)
+            job_from_dict(source)
+            options = read_object(args.options) if args.options else {}
+            if "schema" in options or "settings" in options:
+                raise ValueError("Use process overrides, not a browser settings file")
+            targets = dict(junction=number(args.junction, "junction", 0, 100))
+            for key in ("hotend", "bed", "later_hotend", "later_bed"):
+                value = getattr(args,key)
+                if value is not None:
+                    targets[key] = number(value,key,1 if "hotend" in key else 0)
+            data = encode_job(source, options, targets)
+            with args.output.open("xb") as f:
+                f.write(data)
+            print("Reusable rotary job. Klipper checks process settings, scan and motion at start.")
+        elif args.cmd == "compile":
             from .toolpath import read_object, job_from_dict, model_from_profile, limits_from_dict, compile_job
             from .toolpath_preview import render_html
             if args.preview.exists() or args.preview.resolve() == args.output.resolve():
