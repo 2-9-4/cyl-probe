@@ -26,6 +26,7 @@ Choose a mode before building the preview.
 | Goal | Web controls | Result |
 | --- | --- | --- |
 | Preserve the design | Leave the helical wall unchecked | The file's path selection and radial layers apply. Cuffs still precede the body. |
+| Print axial strokes back and forth | Enable **Connect axial lines with theta arcs** | Consecutive lines with matching end stations can share a short extruded turn. |
 | Reduce cuff starts | Enable **Spiral cuffs** and use zero overtravel | Each band becomes a continuous helix. Travel between bands and disconnected artwork remains. |
 | Try a sleeve or short release sample | Check **Replace artwork and cuffs with one helical wall** and enter axial pitch | The file supplies the frustum dimensions. One continuous radial layer replaces all artwork and cuff paths. |
 
@@ -37,6 +38,24 @@ a helical edge varying by up to one pitch. Check the gap or overlap with
 the artwork at both cuffs, especially with a small anchoring distance.
 Clipping can leave several disconnected pieces of an imported spiral.
 The slicer preserves them without extruding across gaps.
+
+**Connect axial lines with theta arcs** defaults off. Start with **Max link
+length** at 3 mm and inspect the added material in the preview. The limit
+is an arc length at the local nozzle radius, up to 20 mm. After clipping,
+the next axial stroke can reverse to meet the previous stroke at the same
+axial station and run back the other way. Each link extrudes at grid flow
+without a retract, hop or prime. The two ends can have different permissible
+angular gaps on a taper. With cuff overlap the turn can deposit inside the
+band. Watch for extra buildup there. Long gaps, different end stations,
+intervening theta strokes, cuff paths and layer boundaries break the chain.
+Optimizing stroke order often brings neighboring lines together. Check
+**Axial links / longest** and **Deposition runs** after slicing.
+
+By default, adjacent ring seams are staggered and each new layer shifts
+the cuff seam pattern by about one bead width. **Repeat cuff seam angles
+across layers** removes the layer shift for rings and spiral cuffs. Choose
+zero first-layer overtravel for a direct comparison. The same seam can
+collect extra material. This switch leaves the artwork angles unchanged.
 
 For a **single helical wall**, pitch is axial advance in mm per revolution.
 Enter **Length from narrow end** to limit the wall to the last part of
@@ -50,9 +69,17 @@ pitch. No resets or mid-wall repositioning are generated. Check that the
 preview reports one deposition run. Staging and the final retract and
 lift remain separate moves.
 
+**Grid flow ratio** scales artwork, links and single walls. **Cuff flow
+ratio** independently sets ring and spiral cuff flow. Blank cuff settings
+follow the grid on each layer. A filled cuff ratio applies to all layers
+unless **First layer cuff flow ratio** overrides it. **First layer grid
+flow ratio** overrides the grid on layer one. These are absolute ratios,
+so a cuff value of 0.90 with a grid value of 0.98 gives 90% and 98% of
+nominal bead volume respectively. Each ratio enters the volumetric limit
+calculation. Retract and prime remain unchanged.
+
 **First layer height** changes deposited volume and sets the baseline for
-later layers. **First layer flow ratio** replaces the regular flow ratio
-on that layer. Blank fields inherit the regular settings. **Extra radial
+later layers. **Extra radial
 gap** defaults to zero. A positive gap shifts every layer outward along
 the fitted radius, keeping the programmed bead thickness and later layer
 spacing. Surface lengths and E use the resulting bead center radius.
@@ -73,10 +100,54 @@ inaccurate fit or measured runout absent from the model.
 stroke uses its most restrictive feed across the surface target, XY,
 Z, rotary and volumetric limits. Unchecking it restores per-segment feeds
 except on continuous multi-turn spirals and single-wall jobs. Machine
-velocity limits cap web requests. The preview reports integrated surface
+velocity limits cap web requests. A chain of linked axial strokes shares
+one commanded feed, including its tightest turn. Acceleration and corner
+limits can still slow the physical motion. The preview reports integrated surface
 length, uninterrupted deposition runs and commanded speed range. Use
 **Estimate with Klipper** to see the effect of acceleration and corners.
 The retract length and retract/prime speed inputs override the job defaults.
+
+## Reuse settings
+
+Expand **Save or load slicer settings**. Use **Download settings** and
+**Load settings file**, or copy **Show current JSON** and paste it back
+with **Apply JSON**. The `cyl-probe-settings-v1` object contains the full
+set of numeric fields and switches, including temperatures, disabled modes
+and blank values represented by `null`. It stays in the browser until you
+save it. The source design, measured profile and machine limits stay separate.
+Unknown settings, missing keys and out-of-range values are rejected before
+the form changes. Loading clears the previous preview. Review temperatures
+and generate a fresh preview to check geometry and current machine limits.
+
+## Check theta registration
+
+Angles within an input stroke are unwrapped. A short forward crossing is
+359° to 361°. A segment from 359° to 1° commands a 358° reverse winding.
+The preview flags potential wraps between 180° and 360°, preserves full
+turns, and reports the largest grid step and non-extruding A reposition
+separately. Inspect travel in machine view and deposition in material view.
+
+For a printable export containing its original calibration header, compare
+layers carrying the same pattern. For example, a four-layer job alternating
+theta and axial strokes has two matching pairs.
+
+```sh
+python -m cyl_probe registration artwork.gcode --layers 1 3
+python -m cyl_probe registration artwork.gcode --layers 2 4
+```
+
+The command works offline and rejects coordinate resets and unknown
+commands. It removes the slicer Z offset, inverts XYZA, and projects both
+layers onto the fitted surface. It compares nearest sampled vertices in
+both directions, excluding moves whose midpoints fall within cuff bands.
+Sampling differences can increase nearest distances. A repeated motif can
+hide a shift by exactly one pitch. For equal vertex counts, `ordered_vertices`
+also compares absolute A in file order after removing one fixed whole-turn
+offset. This exposes extra turns. Check station error and path order before
+interpreting this number, since a reversed stroke can cover the same line.
+Neither check measures physical mandrel or shell position. For comparisons
+keep printer speed and flow overrides at 100%. Changing either during the
+print can invalidate the sliced flow cap.
 
 ## Reproduce offline
 

@@ -466,3 +466,64 @@ the owner's service restart while idle and attended clearance checks.
 All 129 local tests passed with the exact Klipper checkout and loopback
 integration enabled. CLI simulate, fit, fast plan, compile and preview
 generation passed. Browser scripts passed Node syntax checks.
+
+## Four-layer theta registration review (2026-12-25)
+
+The matching source had 201 paths and 67,873 points. Recompiling with
+the original compiler and settings reproduced all 135,006 lines of the
+completed printable file. The reported final A agreed with the last
+command. The file used absolute XYZA throughout, without a reset or
+re-registration. The printer log showed no print stalls or increasing
+retransmission count during the job.
+
+- The job alternated theta and axial artwork. Comparing layers 1 and 3,
+  then 2 and 4, gave the same station and angle order. After subtracting
+  a constant 76 revolutions, every corresponding grid A agreed to the
+  file's six decimals. Inverse projection onto the calibrated surface
+  gave a worst angular difference below 0.000002°. The CLI
+  [registration check](ROTARY_TOOLPATH.md#check-theta-registration)
+  reproduces the geometry comparison on the private file.
+- The largest artwork A step was 1.081° or less. The two large turns
+  of 176.8° and 175.6° were lifted travel from the cuffs to the spirals
+  on layers 1 and 3. There was no extra turn at a grid crossing. The cuff
+  seam pattern intentionally moved about one bead width per layer.
+  Each axial layer had 1,641 changes of A direction inside its artwork
+  strokes, including small oscillations. Each theta layer had zero.
+- An offline replay used Klipper revision `9ef7a5b0`, G-code coordinate
+  handling, the rotary move hook, native move checks, lookahead, manual
+  stepper trap queue, C step generation and compression. Peak modeled
+  endpoint A error was below 0.0084° at unity overrides and 0.0104°
+  with the logged overrides. All 66,294 corresponding grid endpoints
+  matched within one modeled microstep after removing the 76 turns.
+  This calculation assumed nominal MCU frequency, a zero initial step
+  phase and 150 ms generation windows. The log supplied approximate SD
+  positions for override changes. No actual step or encoder trace was
+  available.
+- Eight speed and extrusion override commands occurred during layer 2.
+  They ended at 200% speed and 140% flow. With these changes, modeled
+  peak requested flow reached about 22.7 mm³/s against an 18 mm³/s
+  slicing cap. M220 and M221 change timing and E. The absolute A
+  targets remained intact.
+
+The endpoint optimizer compared the previous unwrapped point against
+the original input angle when estimating whether a hop was needed. It
+now scores the actual equivalent turn. Replaying this change in isolation
+altered some ring directions and whole-turn offsets. Matched artwork
+still aligned. This was a routing defect with no evidence of a phase reset.
+
+In a second offline slice with a 3 mm link limit, fixed cuff seams,
+independent 0.85 cuff and 0.98 grid flow and uniform speed, each axial
+layer joined 200 strokes into one run using 199 arcs. The longest arc
+was 1.927 mm or less. The 12 cuff rings stayed separate on each layer.
+Native lookahead accepted all moves. These ratios are test inputs.
+All 144 tests passed with the exact Klipper tree and loopback enabled.
+Firefox checks covered settings paste, download, file import, invalid
+values, preview invalidation, recompilation and the single-wall estimate.
+
+For an attended comparison, hold both printer overrides at 100% and
+compare matching layer types. Keep track of the relative alignment of
+shaft, mandrel and shell with separate witness marks. A hypothetical
+0.01% scale error over 76 turns amounts to 2.736°. A shift correlated
+with direction changes instead warrants checking backlash and load.
+The software replay cannot establish physical tracking, effective
+gearing, grip, thermal movement or bead placement.
