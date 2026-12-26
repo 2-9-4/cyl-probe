@@ -173,6 +173,10 @@ class Process:
     spiral_cuffs: bool = False
     vase_pitch: float | None = None
     vase_length: float | None = None
+    cuff_flow: float | None = None
+    first_layer_cuff_flow: float | None = None
+    axial_link_mm: float = 0.
+    lock_cuff_seams: bool = False
 
 
 def limits_from_dict(doc):
@@ -390,6 +394,10 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
         "process": {
             "flow_ratio": process.flow,
             "first_layer_flow_ratio": process.first_layer_flow,
+            "cuff_flow_ratio": process.cuff_flow,
+            "first_layer_cuff_flow_ratio": process.first_layer_cuff_flow,
+            "axial_link_mm": process.axial_link_mm,
+            "lock_cuff_seams": process.lock_cuff_seams,
             "first_layer_height_mm": process.first_layer_height,
             "release_gap_mm": process.release_gap,
             "crown_tolerance_mm": process.crown_tolerance,
@@ -467,12 +475,13 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
     z_offset = number(process.z_offset, "Z offset", -10, 10)
     anchor_overtravel = number(
         process.first_layer_anchor_overtravel, "first-layer anchor overtravel", 0, 90)
-    for key in ("spiral_cuffs","uniform_speed"):
+    for key in ("spiral_cuffs","uniform_speed","lock_cuff_seams"):
         if type(getattr(process,key)) is not bool:
             raise ValueError(f"{key} must be true or false")
     if process.vase_pitch is not None:
-        if process.spiral_cuffs or anchor_overtravel or process.alternate_path_orientation:
-            raise ValueError("Single-wall vase mode requires no cuffs, overtravel or alternation")
+        if (process.spiral_cuffs or anchor_overtravel or process.alternate_path_orientation
+                or process.axial_link_mm):
+            raise ValueError("Single-wall vase mode requires no cuffs, overtravel, alternation or axial links")
         job = vase_job(job,process.vase_pitch,process.vase_length)
         room = max(limits.axes[3][1]-limits.initial_a,limits.initial_a-limits.axes[3][0])
         if job.paths[0][-1][1] > room+360.:
@@ -487,9 +496,18 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                           else process.first_layer_height,"first layer height",.05,min(1.,job.width))
     first_flow = number(process.flow if process.first_layer_flow is None
                         else process.first_layer_flow,"first layer flow ratio",.01,2.)
+    grid_flow = number(process.flow,"grid flow ratio",.01,2.)
+    cuff_flow = number(grid_flow if process.cuff_flow is None else process.cuff_flow,
+                       "cuff flow ratio",.01,2.)
+    first_cuff_flow = process.first_layer_cuff_flow
+    if first_cuff_flow is None:
+        first_cuff_flow = first_flow if process.cuff_flow is None else cuff_flow
+    first_cuff_flow = number(first_cuff_flow,"first layer cuff flow ratio",.01,2.)
+    link_limit = number(process.axial_link_mm,"axial link length",0,20)
     gap = number(process.release_gap,"release gap",0,.3)
     tolerance = number(process.crown_tolerance,"crown tolerance",.002,.02)
-    process = replace(process,first_layer_height=first_height,first_layer_flow=first_flow)
+    process = replace(process,first_layer_height=first_height,first_layer_flow=first_flow,
+                      cuff_flow=cuff_flow,first_layer_cuff_flow=first_cuff_flow)
     build_height = gap+first_height+(job.layers-1)*job.height
     if process.cuff_anchor_distance is None:
         cuff_anchor_distance = min(job.width, job.anchor_ring_width) if job.anchor_ring_width else 0.
@@ -538,7 +556,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
     area = math.pi*(limits.filament/2)**2
     prev = None
 
-    def emit(v, e, f, layer, kind, surface_distance=None):
+    def emit(v, e, f, layer, kind, surface_distance=None, role=None):
         nonlocal prev
         if not np.isfinite(v).all() or not math.isfinite(e+f) or f <= 0:
             raise ValueError("nonfinite/invalid move")
@@ -555,6 +573,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         marker = f" ; layer={layer} kind={kind}"
         if surface_distance is not None:
             marker += f" surface_mm={surface_distance:.9f}"
+        if role:
+            marker += f" role={role}"
         lines.append(";DRY G1 "+" ".join(f"{k}{x:.6f}" for k,x in zip("XYZA",emitted_v))
                      +f" E{e:.7f} F{f:.10f}"+marker)
         prev = v.copy()
@@ -597,7 +617,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         return (math.ceil((window_min-low)/360.-1e-10),
                 math.floor((window_max-high)/360.+1e-10))
 
-    def bounded_orientation(path, reference):
+    def bounded_orientation(path, cursor, axial):
         """Keep equivalent unwrapped paths inside the declared A window.
 
         A path can be shifted by whole revolutions without changing its
@@ -606,6 +626,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         alternate direction instead of walking the absolute A coordinate
         hundreds of thousands of degrees from its start.
         """
+        reference = cursor[3] if cursor is not None else limits.initial_a
         angles = [float(crown.point(*point,nozzle_h)[3]) for point in path]
         low,high = min(angles),max(angles)
         first,last = angles[0],angles[-1]
@@ -632,32 +653,43 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             # Compare repositioning costs before preferring a compact range
             # and then the input direction.
             selected = tuple(reversed(path)) if reverse else path
-            if process.optimize_order and prev is not None:
+            # Score the same *unwrapped* endpoint we will actually emit.
+            # The prior path may have ended many turns from source theta.
+            s,phi = selected[0]
+            material_start = (s,phi+model.axial_direction*offset)
+            link = False
+            if axial and previous_axial_direction and link_limit:
+                last_s,last_phi = previous_material_end
+                angle = abs(material_start[1]-last_phi)
+                arc = math.radians(angle)*(model.radius(s-COLLAR)+nozzle_h)
+                link = (abs(s-last_s)<=1e-7 and angle<=180. and arc<=link_limit
+                        and previous_axial_direction*(selected[-1][0]-s)<0.)
+            if process.optimize_order and cursor is not None:
                 target = crown.point(*selected[0],nozzle_h)
                 target[3] = start
                 travel_distance = (surface_length(
-                    model,previous_material_end,selected[0],nozzle_h)
+                    model,previous_material_end,material_start,nozzle_h)
                     if previous_material_end is not None else math.inf)
                 if travel_distance < process.no_hop_under_mm:
-                    clearance = float(prev[2])
+                    clearance = float(cursor[2])
                 elif process.travel_margin is not None:
                     clearance = sweep.travel_z(
-                        prev,target,limits.safe_z,process.travel_margin)
+                        cursor,target,limits.safe_z,process.travel_margin)
                 else:
                     clearance = limits.safe_z
-                score = (math.dist(prev[:2],target[:2])/limits.xyz_speed
+                score = (math.dist(cursor[:2],target[:2])/limits.xyz_speed
                          +rotation/a_travel_speed
-                         +(abs(clearance-prev[2])+abs(clearance-target[2]))/limits.z_speed)
+                         +(abs(clearance-cursor[2])+abs(clearance-target[2]))/limits.z_speed)
             else:
                 score = rotation
-            candidates.append((score,outside_compact_range,reverse,turns))
+            candidates.append((not link,score,outside_compact_range,reverse,turns))
         if not candidates:
             raise ValueError(
                 "A travel to the next path would exceed one revolution within the "
                 "declared limits. The path needs a different A starting coordinate or range.")
-        _,_,reverse,turns = min(candidates)
+        disconnected,_,_,reverse,turns = min(candidates)
         selected = tuple(reversed(path)) if reverse else path
-        return selected,model.axial_direction*360.*turns
+        return selected,model.axial_direction*360.*turns,not disconnected
 
     def make_anchor_band(start, end, layer, overtravel):
         if job.anchor_ring_width <= 0:
@@ -665,12 +697,13 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         lo, hi = start, end
         edge = min(job.width * .5, (hi-lo) * .5)
         first, last = lo + edge, hi - edge
+        layer_shift = 0 if process.lock_cuff_seams else layer-1
         if process.spiral_cuffs:
             # Rounded bead area divided by height is the nominal pitch
             # for a solid band. Use whole turns to keep the ends in phase.
             pitch = job.width-height*(1.-math.pi/4.)
             turns = math.ceil((last-first)/pitch)
-            seam = (layer-1)*math.degrees(job.width/model.radius((lo+hi)/2-COLLAR))
+            seam = layer_shift*math.degrees(job.width/model.radius((lo+hi)/2-COLLAR))
             return [((first,seam),(last,seam+360.*turns))]
         spacing = job.width * .8
         count = max(1, math.ceil(max(0.0, last-first) / spacing) + 1)
@@ -681,7 +714,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         seam_pitch = math.degrees(2 * job.width / model.radius((lo+hi)/2-COLLAR))
         paths = []
         for index, station in enumerate(stations):
-            seam = (index + (layer-1)/2) * seam_pitch
+            seam = (index + layer_shift/2) * seam_pitch
             if a_max-a_min < 720.+overtravel:
                 first_a = crown.point(station,seam,nozzle_h)[3]
                 last_a = crown.point(station,seam+360.+overtravel,nozzle_h)[3]
@@ -787,18 +820,43 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         finish()
         return tuple(pieces)
 
-    def emit_path(path, is_anchor, layer, nozzle_h, bead_h):
-        nonlocal printed_path, previous_material_end
+    def emit_segments(moves, layer, uniform):
+        if uniform:
+            if not isinstance(moves,list):
+                moves = list(moves)
+            speed = min((length/seconds for _,length,_,_,seconds,_ in moves),
+                        default=surface_speed)
+        for target,length,extrusion,distance,seconds,role in moves:
+            if uniform:
+                seconds = length/speed
+            emit(target,extrusion,60*distance/seconds,layer,"print",length,role)
+
+    # A series of linked axial strokes is one continuous run. Its tightest
+    # A limit may be on the last short arc, well after the first axial line.
+    pending_axial = []
+
+    def emit_path(path, is_anchor, layer, nozzle_h, bead_h, axial=False):
+        nonlocal printed_path, previous_material_end, previous_axial_direction
+        bead_area = section*(band_flow if is_anchor else flow)
         if layer == 1 and not is_anchor:
             path,is_overtravel = overtravel_ring(path,anchor_overtravel)
         else:
             is_overtravel = False
         path = merge_collinear_points(path)
-        reference = prev[3] if prev is not None else limits.initial_a
-        path,shift = bounded_orientation(path,reference)
+        cursor = pending_axial[-1][0] if pending_axial else prev
+        path,shift,link = bounded_orientation(path,cursor,axial)
+        if not link and pending_axial:
+            emit_segments(pending_axial,layer,True)
+            pending_axial.clear()
         path = [(s,a+shift) for s,a in path]
+        previous_axial_direction = path[-1][0]-path[0][0] if axial else 0.
+        if link:
+            # Only the two adjacent axial strokes may share this short
+            # constant-station arc. It uses grid flow and all normal limits.
+            path[0] = (previous_material_end[0],path[0][1])
+            path.insert(0,previous_material_end)
         start = crown.point(*path[0],nozzle_h)
-        same_point = (not (is_anchor or is_overtravel) and
+        same_point = link or (not (is_anchor or is_overtravel) and
                       (process.optimize_order or process.travel_margin is not None)
                       and prev is not None and np.max(np.abs(prev-start))<=1e-8)
         if not same_point:
@@ -826,8 +884,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 emit(prev,limits.retract,60*limits.retract_speed,layer,"prime")
         def segments():
             endpoint = start
-            emitted = np.round(prev,6)
-            for p,q in zip(path,path[1:]):
+            emitted = np.round(start if link else prev,6)
+            for index,(p,q) in enumerate(zip(path,path[1:])):
+                role = "cuff" if is_anchor else ("link" if link and index==0 else "grid")
                 for target,length in subdivide(
                         crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius,
                         tolerance=tolerance):
@@ -848,23 +907,16 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                     distance = xyz if xyz else max(da,round(volume/area,7))
                     if distance <= 1e-8:
                         raise ValueError("material segment maps to no machine motion")
-                    yield target,length,volume/area,distance,seconds
+                    yield target,length,volume/area,distance,seconds,role
 
         winding = path[-1][1]-path[0][1]
-        moves = segments()
-        uniform_speed = None
-        if process.uniform_speed or process.vase_pitch is not None or (
+        uniform = process.uniform_speed or process.vase_pitch is not None or (
                 abs(winding) > 360. + 1e-6 and all(
-                    (q[1]-p[1])*winding >= 0. for p,q in zip(path,path[1:]))):
-            # The narrow end needs more A speed for the same material feed.
-            # Use the tightest speed limit across the whole continuous spiral.
-            moves = list(moves)
-            uniform_speed = min((length/seconds for _,length,_,_,seconds in moves),
-                                default=surface_speed)
-        for target,length,extrusion,distance,seconds in moves:
-            if uniform_speed is not None:
-                seconds = length/uniform_speed
-            emit(target,extrusion,60*distance/seconds,layer,"print",length)
+                    (q[1]-p[1])*winding >= 0. for p,q in zip(path,path[1:])))
+        if axial and process.uniform_speed:
+            pending_axial.extend(segments())
+        else:
+            emit_segments(segments(),layer,uniform)
         previous_material_end = path[-1]
         printed_path = True
 
@@ -876,10 +928,12 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             pwm = round(fan*255/100)
             lines.append(f";DRY M106 S{pwm} ; layer={layer}")
         height = first_height if layer==1 else job.height
-        flow = first_flow if layer==1 else process.flow
+        flow = first_flow if layer==1 else grid_flow
+        band_flow = first_cuff_flow if layer==1 else cuff_flow
+        previous_axial_direction = 0.
         nozzle_h = gap+first_height+(layer-1)*job.height
         bead_h = nozzle_h-height*.5
-        bead_area = (height*(job.width-height)+math.pi*(height/2)**2)*flow
+        section = height*(job.width-height)+math.pi*(height/2)**2
         layer_paths = job.paths
         if job.first_layer is not None:
             selection = layer_selection(layer, job.first_layer, job.other_layers)
@@ -907,11 +961,15 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                                anchor_overtravel if layer == 1 else 0.0)
         )
         body_paths = []
+        axial_paths = set()
         cuff_guard = min(job.width*.5,job.anchor_ring_width*.5)
         for path in layer_paths:
             kind = classify_path(path)
             overlap = cuff_anchor_distance if kind == "axial" else -cuff_guard
-            body_paths.extend(clip_path_to_cuff_edges(path,overlap))
+            pieces = clip_path_to_cuff_edges(path,overlap)
+            body_paths.extend(pieces)
+            if link_limit and kind=="axial":
+                axial_paths.update(pieces)
 
         # Print both circumferential cuff bands before the rest of this
         # layer. Order the remaining strokes from the actual cuff endpoint.
@@ -925,7 +983,11 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         else:
             ordered = body_paths
         for path in ordered:
-            emit_path(path,False,layer,nozzle_h,bead_h)
+            axial = bool(axial_paths) and (path in axial_paths or path[::-1] in axial_paths)
+            emit_path(path,False,layer,nozzle_h,bead_h,axial)
+        if pending_axial:
+            emit_segments(pending_axial,layer,True)
+            pending_axial.clear()
     v = prev.copy(); v[2] = limits.safe_z
     if limits.retract:
         emit(prev,-limits.retract,60*limits.retract_speed,job.layers,"retract")

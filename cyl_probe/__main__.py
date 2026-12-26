@@ -60,6 +60,9 @@ def main():
     q.add_argument("--profile", required=True, type=Path)
     q.add_argument("--klipper-tree", required=True, type=Path)
     q.add_argument("--settings", required=True, type=Path)
+    q = sub.add_parser("registration", help="compare two layers in an exported printable rotary job")
+    q.add_argument("gcode", type=Path)
+    q.add_argument("--layers", type=int, nargs=2, required=True)
     q = sub.add_parser("validate", help="score independent scan rows against a frozen profile")
     q.add_argument("csv", type=Path)
     q.add_argument("--profile", required=True, type=Path)
@@ -67,6 +70,11 @@ def main():
     q.add_argument("--max-error", type=float, default=.15)
     args = p.parse_args()
     try:
+        if args.cmd=="registration":
+            from .registration import registration_report
+            print(json.dumps(registration_report(args.gcode.read_text(),args.layers),
+                             indent=2,allow_nan=False))
+            return 0
         if args.cmd not in ("audit","validate") and args.output.exists():
             raise ValueError("output already exists; choose a new path")
         if args.cmd == "compile":

@@ -17,7 +17,7 @@ PARAMETERS_PREFIX = "; cyl-probe-slice-parameters-v1="
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
                   + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)"
-                  + r"(?: surface_mm=(" + NUMBER + r"))?$")
+                  + r"(?: surface_mm=(" + NUMBER + r"))?(?: role=(grid|cuff|link))?$")
 FAN = re.compile(r";DRY M106 S([0-9]{1,3}) ; layer=([0-9]{1,2})$")
 
 
@@ -37,6 +37,7 @@ class Record:
     layer: int
     kind: str
     surface_distance: float | None = None
+    role: str | None = None
 
 
 def header_metadata(text):
@@ -95,7 +96,9 @@ def parse_gcode(text, model):
         m = MOVE.fullmatch(line)
         if not m:
             raise ValueError("unrecognized or executable G-code line")
-        *values, layer, kind, surface = m.groups()
+        *values, layer, kind, surface, role = m.groups()
+        if role is not None and (kind != "print" or surface is None):
+            raise ValueError("unexpected deposition role")
         x,y,z,a,e,f = map(float,values)
         surface_distance = None if surface is None else float(surface)
         l = int(layer)
@@ -127,12 +130,45 @@ def parse_gcode(text, model):
                 continue
             if kind not in ("print", "travel") and moving:
                 raise ValueError("motion marker and position disagree")
-        records.append(Record(v,e,f,l,kind,surface_distance))
+        records.append(Record(v,e,f,l,kind,surface_distance,role))
     if next_layer is not None:
         raise ValueError("cooling command has no following move")
     if not records or not any(r.kind=="print" for r in records):
         raise ValueError("no deposition records")
     return records
+
+
+def angular_summary(records):
+    """Measure actual unwrapped commands, separating travel from deposition."""
+    travel = grid = crossings = links = reversals = 0
+    previous_grid_delta = 0.
+    longest_link = current_link = 0.
+    largest_reposition = None
+    for i in range(1,len(records)):
+        prev,r = records[i-1],records[i]
+        a,b = prev.axes[3],r.axes[3]
+        delta = abs(b-a)
+        if r.kind=="travel" and delta>travel:
+            travel = delta
+            largest_reposition = dict(layer=r.layer,record=i+1,start_a=a,end_a=b)
+        if r.role=="grid":
+            grid = max(grid,delta)
+            crossings += abs(math.floor(b/360.)-math.floor(a/360.))
+            if delta:
+                reversals += int(previous_grid_delta*(b-a)<0.)
+                previous_grid_delta = b-a
+        else:
+            previous_grid_delta = 0.
+        if r.role=="link":
+            if prev.role!="link":
+                links += 1
+                current_link = 0.
+            current_link += r.surface_distance
+            longest_link = max(longest_link,current_link)
+    return dict(max_travel_deg=travel,largest_reposition=largest_reposition,
+                max_grid_move_deg=grid,grid_turn_crossings=crossings,
+                grid_reversals=reversals,
+                axial_links=links,longest_link_mm=longest_link)
 
 
 def preview_data(text,model):
@@ -213,6 +249,7 @@ def preview_data(text,model):
         feeds=packed(np.fromiter((r.feed for r in records),dtype=np.float64)),
         radius=[float(model.radius(-15)),float(model.radius(215))],
         summary=dict(moves=len(records), layers=records[-1].layer, timing=timing,
+                     angular=angular_summary(records),
                      deposition_runs=int(starts.sum()),**surface,
                      filament_mm=round(filament,3), chord_length_mm=round(print_distance,3),
                      xyz_min=np.min(xyz,axis=0).tolist(),xyz_max=np.max(xyz,axis=0).tolist(),

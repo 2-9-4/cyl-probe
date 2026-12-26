@@ -24,6 +24,9 @@ PAGE = """<!doctype html>
   input { max-width: 100%; font: inherit; }
   input[type=number] { width: 100%; padding: 7px 9px; border: 1px solid #a9bfcd; border-radius: 6px; }
   input[type=number]::placeholder { color: #647988; }
+  #settingsJson { display: block; width: 100%; min-height: 10rem; margin: 12px 0; font: 14px monospace; }
+  #settingsStatus, #angular { color: #36566b; overflow-wrap: anywhere; }
+  summary { cursor: pointer; font-weight: 600; }
   .check { display: flex; align-items: center; gap: 8px; }
   .metrics { display: flex; flex-wrap: wrap; gap: 14px 24px; margin: 0 0 14px; }
   .metrics div { min-width: 100px; }
@@ -42,6 +45,19 @@ PAGE = """<!doctype html>
   <h1>Rotary toolpath preview</h1>
   <p id="profile" aria-live="polite">Reading active profile…</p>
   <section>
+    <details id="presets">
+      <summary>Save or load slicer settings</summary>
+      <p>Includes print temperatures, blank fields and mode switches. The design, machine limits and scan stay separate. Loading requires a new preview.</p>
+      <div class="controls">
+        <button id="saveJson" type="button">Download settings</button>
+        <button id="showJson" type="button">Show current JSON</button>
+        <label>Load settings file<input id="loadJson" type="file" accept=".json,application/json"></label>
+      </div>
+      <textarea id="settingsJson" aria-label="Slicer settings JSON" spellcheck="false" placeholder="Paste settings JSON here, or show current settings to copy them."></textarea>
+      <button id="applyJson" type="button">Apply JSON</button>
+      <p id="settingsStatus" role="status"></p>
+    </details>
+    <hr>
     <form id="compile">
       <fieldset id="inputs">
         <fieldset class="controls">
@@ -55,8 +71,12 @@ PAGE = """<!doctype html>
           <div class="settings">
             <label class="check"><input name="uniform_speed" type="checkbox" checked> Hold one surface speed per stroke</label>
             <label class="check"><input name="spiral_cuffs" type="checkbox"> Spiral cuffs</label>
+            <label class="check"><input name="lock_cuff_seams" type="checkbox"> Repeat cuff seam angles across layers</label>
             <label>Cuff width (mm)<input name="cuff_width_mm" type="number" min="0" max="115" step="any" placeholder="From file"></label>
+            <label class="check"><input id="linkAxial" type="checkbox"> Connect axial lines with theta arcs</label>
+            <label>Max link length (mm)<input name="axial_link_mm" type="number" min="0.01" max="20" step="any" value="3" required disabled></label>
           </div>
+          <p>Links extrude at grid flow along the same axial station, including across 360°. Longer gaps and different stations keep separate strokes. Use optimized order to favor nearby lines.</p>
           <p>Spiral cuffs keep the artwork and wind each end band in one pass. Use bands at least two beads wide with zero overtravel. Each rim varies by up to one turn of pitch.</p>
           <label class="check"><input id="vase" type="checkbox"> Replace artwork and cuffs with one helical wall</label>
           <div id="vasePanel" hidden>
@@ -96,7 +116,8 @@ PAGE = """<!doctype html>
           <legend>First layer and release</legend>
           <div class="settings">
             <label>First layer height (mm)<input name="first_layer_height" type="number" min="0.05" max="1" step="any" placeholder="Layer height"></label>
-            <label>First layer flow ratio<input name="first_layer_flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Filament flow ratio"></label>
+            <label>First layer grid flow ratio<input name="first_layer_flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Grid flow ratio"></label>
+            <label>First layer cuff flow ratio<input name="first_layer_cuff_flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Cuff or first grid flow"></label>
             <label>Extra radial gap (mm)<input name="release_gap_mm" type="number" min="0" max="0.3" step="any" value="0"></label>
             <label>Crown tolerance (mm)<input name="crown_tolerance_mm" type="number" min="0.002" max="0.02" step="any" value="0.01"></label>
           </div>
@@ -105,11 +126,13 @@ PAGE = """<!doctype html>
         <fieldset>
           <legend>Flow and part cooling</legend>
           <div class="settings">
-            <label>Filament flow ratio<input name="flow_ratio" type="number" min="0.01" max="2" step="any" value="0.98"></label>
+            <label>Grid flow ratio<input name="flow_ratio" type="number" min="0.01" max="2" step="any" value="0.98"></label>
+            <label>Cuff flow ratio<input name="cuff_flow_ratio" type="number" min="0.01" max="2" step="any" placeholder="Follow grid by layer"></label>
             <label>Max volumetric flow (mm³/s)<input name="max_flow" type="number" min="0.01" max="100" step="any" placeholder="No cap"></label>
             <label>First-layer fan (%)<input name="first_layer_fan" type="number" min="0" max="100" step="any" placeholder="Later-layer fan"></label>
             <label>Later-layer fan (%)<input name="fan" type="number" min="0" max="100" step="any" placeholder="Off if first layer set"></label>
           </div>
+          <p>Ratios are independent. A cuff value applies to all cuffs unless you set its first layer separately. The single helical wall uses grid flow.</p>
         </fieldset>
         <fieldset>
           <legend>Travel between strokes</legend>
@@ -133,7 +156,8 @@ PAGE = """<!doctype html>
     <dl class="metrics" id="metrics"></dl>
     <p id="mode"></p>
     <p id="placement"></p>
-    <p id="timingNote">Feed-only time excludes acceleration, heating and setup.</p>
+    <p id="angular"></p>
+    <p id="timingNote">Feed-only time excludes acceleration, heating and setup. Estimates assume 100% printer speed and flow. Increasing either override can exceed the sliced flow cap.</p>
     <div class="controls">
       <button id="estimate" type="button" hidden>Estimate with Klipper</button>
       <button id="upload" type="button">Upload dry-run G-code to printer</button>
@@ -166,13 +190,99 @@ function updateMode() {
   el("vasePanel").hidden = !vase;
   fields.namedItem("vase_pitch_mm").disabled = !vase;
   fields.namedItem("vase_length_mm").disabled = !vase;
+  el("linkAxial").disabled = vase;
+  fields.namedItem("axial_link_mm").disabled = vase || !el("linkAxial").checked;
   for (const key of ["layers", "spiral_cuffs", "cuff_width_mm", "cuff_anchor_distance_mm",
-                     "anchor_overtravel_deg", "alternate_path_orientation"]) {
+                     "anchor_overtravel_deg", "alternate_path_orientation", "lock_cuff_seams",
+                     "cuff_flow_ratio", "first_layer_cuff_flow_ratio"]) {
     fields.namedItem(key).disabled = vase;
   }
 }
 el("vase").addEventListener("change", updateMode);
+el("linkAxial").addEventListener("change", updateMode);
 updateMode();
+
+// Keep all values, including temporarily disabled controls and blank overrides.
+const settingFields = new Map(
+  [...document.querySelectorAll('#compile input[type="number"], #compile input[type="checkbox"], #result input[type="number"]')]
+    .map(input => [input.name || input.id, input]));
+const settingsSchema = "cyl-probe-settings-v1";
+function settingsText() {
+  const settings = {};
+  for (const [key, input] of settingFields) {
+    if (input.validity.badInput) throw new Error("Invalid number in " + key);
+    settings[key] = input.type === "checkbox" ? input.checked :
+      input.value === "" ? null : input.valueAsNumber;
+  }
+  validateSettings(settings);
+  return JSON.stringify({schema: settingsSchema, settings}, null, 2);
+}
+
+function validateSettings(settings) {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings))
+    throw new Error("Expected a settings object.");
+  for (const key of Object.keys(settings)) {
+    if (!settingFields.has(key)) throw new Error("Unknown setting " + key);
+  }
+  for (const [key, input] of settingFields) {
+    if (!Object.hasOwn(settings, key)) throw new Error("Missing setting " + key);
+    const value = settings[key];
+    if (input.type === "checkbox") {
+      if (typeof value !== "boolean") throw new Error("Expected a switch for " + key);
+    } else if (value !== null) {
+      if (!Number.isFinite(value) || (input.min && value < Number(input.min)) ||
+          (input.max && value > Number(input.max)) ||
+          (input.step === "1" && !Number.isInteger(value)))
+        throw new Error("Invalid value for " + key);
+    }
+  }
+}
+
+function applySettings(text) {
+  if (busy) throw new Error("Wait for the current preview to finish.");
+  if (text.length > 65536) throw new Error("Settings JSON is too large.");
+  const preset = JSON.parse(text);
+  if (preset?.schema !== settingsSchema) throw new Error("Expected " + settingsSchema);
+  validateSettings(preset.settings);
+  for (const [key, input] of settingFields) {
+    const value = preset.settings[key];
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = value ?? "";
+  }
+  updateMode();
+  el("settingsJson").value = text;
+  el("compile").dispatchEvent(new Event("input"));
+  return "Settings loaded. Review temperatures and build a new preview.";
+}
+
+async function presetAction(action) {
+  try {
+    el("settingsStatus").textContent = await action();
+  } catch (error) {
+    el("settingsStatus").textContent = error.message;
+  }
+}
+el("showJson").onclick = () => presetAction(() => {
+  el("settingsJson").value = settingsText();
+  el("settingsJson").select();
+  return "Current settings selected for copying.";
+});
+el("saveJson").onclick = () => presetAction(() => {
+  const link = document.createElement("a");
+  link.download = "cyl-probe-settings.json";
+  link.href = URL.createObjectURL(new Blob([settingsText()], {type: "application/json"}));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  return "Settings download requested.";
+});
+el("applyJson").onclick = () => presetAction(() => applySettings(el("settingsJson").value));
+el("loadJson").onchange = () => presetAction(async () => {
+  const file = el("loadJson").files[0];
+  el("loadJson").value = "";
+  if (!file) return "";
+  if (file.size > 65536) throw new Error("Settings file is too large.");
+  return applySettings(await file.text());
+});
 
 function showProfile(p) {
   const details = p.points === undefined ? "" :
@@ -195,12 +305,22 @@ function duration(seconds) {
 
 function showMetrics(data) {
   const t = data.summary.timing;
+  const a = data.summary.angular;
+  const where = a.largest_reposition;
+  el("angular").textContent = [
+    where ? `Largest non-extruding A move · layer ${where.layer}, ${where.start_a.toFixed(2)}° to ${where.end_a.toFixed(2)}° (${a.max_travel_deg.toFixed(2)}°)` : "No A repositioning",
+    `Largest grid A move ${a.max_grid_move_deg.toFixed(3)}°`,
+    `${a.grid_turn_crossings} grid crossings of full turns`,
+    `${a.grid_reversals} commanded A reversals within grid strokes`,
+    a.source_wrap_candidates ? `Review ${a.source_wrap_candidates} input segments between 180° and 360°. Angles are unwrapped. Use 359° to 361° for a short forward crossing.` : ""
+  ].filter(Boolean).join(" · ");
   const values = [
     ["Feed-only estimate", duration(t.seconds)], ["Deposition", duration(t.deposition_seconds)],
     ["Z travel", duration(t.z_travel_seconds)], ["XY travel", duration(t.xy_travel_seconds)],
     ["Rotary travel", duration(t.a_travel_seconds)], ["Retract and prime", duration(t.retract_prime_seconds)],
     ["Surface path", `${(data.summary.surface_length_mm / 1000).toFixed(2)} m`],
     ["Deposition runs", data.summary.deposition_runs.toLocaleString()],
+    ["Axial links / longest", `${a.axial_links} / ${a.longest_link_mm.toFixed(2)} mm`],
     ["Commanded surface speed", `${data.summary.commanded_min_mm_s.toFixed(1)}–${data.summary.commanded_max_mm_s.toFixed(1)} mm/s`],
     ["First layer radial height before Z offset", `${data.first_layer_radial_mm.toFixed(3)} mm`],
     ["Z speed limit", `${data.effective_z_speed_mm_s} mm/s`],

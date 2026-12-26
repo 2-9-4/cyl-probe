@@ -774,3 +774,173 @@ def test_uniform_speed_handles_short_mixed_stroke_and_axis_caps():
     local = speeds(False)
     assert max(local) > 1.5*min(local)
     assert speeds(True) == pytest.approx([min(local)]*len(local),abs=1e-5)
+
+
+@pytest.mark.parametrize("spiral",[False,True])
+def test_separate_cuff_and_body_flow_per_layer_with_volume_cap(spiral):
+    doc = document([[[20,0],[210,0]]])
+    doc["print"]["anchor_ring_width_mm"] = 2
+    model = concentric()
+    limits = limits_from_dict(example_limits())
+    job = job_from_dict(doc)
+    settings = Process(flow=.93,first_layer_flow=.91,cuff_flow=.85,
+                       first_layer_cuff_flow=1.1,max_flow=1.,spiral_cuffs=spiral)
+    text = compile_job(job,model,limits,process=settings)
+    records = parse_gcode(text,model)
+    meta = json.loads(header_metadata(text)[1].split("=",1)[1])["process"]
+    assert meta["cuff_flow_ratio"]==.85 and meta["first_layer_cuff_flow_ratio"]==1.1
+    ratios = {(1,"grid"):.91,(2,"grid"):.93,(1,"cuff"):1.1,(2,"cuff"):.85}
+    seen = set()
+    for prev,r in zip(records,records[1:]):
+        if r.kind!="print":
+            if r.kind in ("retract","prime"):
+                assert abs(r.extrusion)==limits.retract
+            continue
+        key = (r.layer,r.role)
+        seen.add(key)
+        volume = r.extrusion*math.pi*.875**2
+        assert volume == pytest.approx(r.surface_distance*(.2*.24+math.pi*.1**2)*ratios[key],abs=2e-7)
+        scalar = math.dist(prev.axes[:3],r.axes[:3]) or abs(prev.axes[3]-r.axes[3])
+        assert volume*r.feed/60/scalar <= 1.00001
+    assert seen==ratios.keys()
+
+
+@pytest.mark.parametrize("direction",[-1,1])
+@pytest.mark.parametrize("optimized",[True,False])
+def test_axial_links_follow_short_unwrapped_arcs_without_retraction(direction,optimized):
+    from cyl_probe.print_export import executable_gcode
+    m = Model(115.,concentric().p,direction)
+    lim = example_limits()
+    if direction<0:
+        lim["x"] = [-400,0]
+    doc = document([[[25,a],[195,a]] for a in [359.,1.,3.,90.]],1)
+    text = compile_job(job_from_dict(doc),m,limits_from_dict(lim),
+                       process=Process(axial_link_mm=3.,optimize_order=optimized,
+                                       flow=.86,cuff_flow=.65,no_hop_under_mm=0.))
+    records = parse_gcode(text,m)
+    links = [i for i,r in enumerate(records) if r.role=="link"]
+    assert len(links)==2
+    for i in links:
+        p,r,q = records[i-1:i+2]
+        assert p.role == q.role == "grid"
+        assert abs(p.axes[3]-r.axes[3]) == pytest.approx(2.)
+        assert p.axes[:3] == r.axes[:3]
+        assert r.surface_distance <= 3
+        assert r.extrusion*math.pi*.875**2 == pytest.approx(
+            r.surface_distance*(.2*.24+math.pi*.1**2)*.86,abs=2e-7)
+    summary = preview_data(text,m)["summary"]
+    assert summary["deposition_runs"]==2
+    assert summary["angular"]["axial_links"]==2
+    assert summary["angular"]["longest_link_mm"] <= 3
+    output = executable_gcode(text,m,210,0)
+    assert output.count("CYL_G1 ")==6 and "G92" not in output
+
+
+def test_links_exclude_different_stations_cuffs_theta_and_layer_transitions():
+    doc = document([[[15,0],[215,0]],[[15,1],[215,1]],[[20,2],[210,2]],
+                    [[100,1],[100,4]]],2)
+    doc["print"]["anchor_ring_width_mm"]=2.
+    model = concentric()
+    text = compile_job(job_from_dict(doc),model,limits_from_dict(example_limits()),
+                       process=Process(axial_link_mm=2,lock_cuff_seams=True))
+    records = parse_gcode(text,model)
+    links = [i for i,r in enumerate(records) if r.role=="link"]
+    assert len(links)==2
+    for i in links:
+        assert records[i-1].role==records[i+1].role=="grid"
+        assert records[i-1].layer==records[i+1].layer
+    for layer in (1,2):
+        i=next(i for i,r in enumerate(records) if r.layer==layer and r.role=="cuff")
+        assert records[i-1].axes[3]%360==pytest.approx(0.)
+
+
+def test_linked_axial_run_uses_one_feed_until_a_gap_or_layer_change():
+    from cyl_probe.print_export import executable_gcode
+    doc = document([[[25,a],[195,a]] for a in [359.,1.,3.,90.]],2)
+    model = concentric()
+    limits = limits_from_dict(dict(example_limits(),a_speed_deg_s=10))
+    dry = compile_job(job_from_dict(doc),model,limits,
+                      process=Process(uniform_speed=True,axial_link_mm=3.))
+    records = parse_gcode(dry,model)
+    assert [r.layer for r in records if r.role=="link"] == [1,1,2,2]
+    speeds = [float(line.rsplit("F=",1)[1])/60
+              for line in executable_gcode(dry,model,210,0).splitlines()
+              if line.startswith("CYL_G1 ")]
+    assert len(speeds)==12
+    for i in (0,6):
+        assert speeds[i:i+5] == pytest.approx([speeds[i]]*5,abs=1e-5)
+        assert speeds[i] < speeds[i+5]
+    assert speeds[0] < speeds[6]
+
+
+@pytest.mark.parametrize("angle,reversed_path", [(-10,False),(10,True)])
+def test_registration_diagnostic_distinguishes_displaced_angle_and_refuses_resets(angle,reversed_path):
+    from cyl_probe.print_export import executable_gcode
+    from cyl_probe.registration import registration_report
+    model = Model(115.,concentric().p,-1)
+    limits = dict(example_limits(),x=[-400,0])
+    doc = document([[[30,359],[90,361]],[[30,angle],[90,angle]]],2)
+    text,_ = compiled(doc,model,limits)
+    output = preserve_header_metadata(text,executable_gcode(text,model,210,0))
+    audit = registration_report(output,[1,2])
+    assert all(x["max_phase_deg"] < .00001 for x in audit["comparisons"])
+    # One choice reverses the first path on layer two. The vertex sets
+    # still agree even though the ordered comparison sees swapped ends.
+    assert audit["ordered_vertices"]["max_a_residual_deg"] == pytest.approx(2 if reversed_path else 0)
+    lines = output.splitlines()
+    for i in range(len(lines)-1,-1,-1):
+        if lines[i].startswith("CYL_G1 "):
+            a=next(w for w in lines[i].split() if w.startswith("A="))
+            winding = lines.copy()
+            winding[i]=lines[i].replace(a,"A="+str(float(a[2:])+360.))
+            jumped = registration_report("\n".join(winding),[1,2])
+            assert jumped["ordered_vertices"]["max_a_residual_deg"] == pytest.approx(360.)
+            assert jumped["ordered_vertices"]["worst_a_lines"][1]==i+1
+            lines[i]=lines[i].replace(a,"A="+str(float(a[2:])+2.))
+            break
+    shifted = registration_report("\n".join(lines),[1,2])
+    assert max(x["max_phase_deg"] for x in shifted["comparisons"]) == pytest.approx(2.)
+    with pytest.raises(ValueError,match="Unsupported command"):
+        registration_report(output.replace("G90","G90\nG92 A0"),[1,2])
+
+
+@pytest.mark.parametrize("cuff,expected", [(None,.91),(.85,.85)])
+def test_cuff_inheritance_and_disabled_links(cuff,expected):
+    model = concentric()
+    doc = document([[[25,359],[190,359]],[[25,1],[190,1]]],1)
+    doc["print"]["anchor_ring_width_mm"]=2.
+    dry = compile_job(job_from_dict(doc),model,limits_from_dict(example_limits()),
+                      process=Process(first_layer_flow=.91,cuff_flow=cuff))
+    summary = preview_data(dry,model)["summary"]
+    assert summary["angular"]["axial_links"]==0
+    assert not any(r.role=="link" for r in parse_gcode(dry,model))
+    meta = json.loads(header_metadata(dry)[1].split("=",1)[1])["process"]
+    assert meta["first_layer_cuff_flow_ratio"]==expected
+
+
+def test_optimized_endpoint_score_uses_actual_unwrapped_turn(monkeypatch):
+    # After winding, the closer endpoint needs a 2 degree turn. The farther
+    # end shares the angular phase but would require a full clearance lift.
+    from cyl_probe import travel
+    monkeypatch.setattr(travel,"order_paths",lambda paths,*args:paths)
+    doc = document([[[30,0],[190,719]],[[190,1],[200,359]]],1)
+    model = concentric()
+    limits = limits_from_dict(dict(example_limits(),xyz_speed_mm_s=200,a_speed_deg_s=10))
+    dry = compile_job(job_from_dict(doc),model,limits,process=Process(optimize_order=True))
+    records = parse_gcode(dry,model)
+    runs = [p for p,r in zip(records,records[1:]) if p.kind!="print" and r.kind=="print"]
+    assert len(runs)==2
+    assert runs[-1].axes[3]==pytest.approx(721.)
+    assert runs[-1].axes[0]==pytest.approx(model.x+190-COLLAR)
+
+
+def test_grid_reversals_are_distinct_from_wraps_and_repositions():
+    model = concentric()
+    doc = document([[[25,359],[55,361],[75,361],[95,360],[115,358]],
+                    [[140,35],[160,40]]],1)
+    dry,_ = compiled(doc,model)
+    angles = preview_data(dry,model)["summary"]["angular"]
+    assert angles["grid_reversals"]==1
+    assert angles["grid_turn_crossings"]==2
+    assert angles["max_grid_move_deg"] <= 5.
+    assert angles["max_travel_deg"] > 30.

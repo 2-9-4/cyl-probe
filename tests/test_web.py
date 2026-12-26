@@ -223,3 +223,19 @@ def test_web_controls_respect_machine_caps_and_validate_first_layer():
                     dict(cuff_width_mm=110),dict(retract_mm=-1),dict(vase_pitch_mm=0)):
         with pytest.raises(ValueError):
             print_options(job,limits,invalid)
+
+
+def test_independent_flow_and_link_controls():
+    job = job_from_dict(read_object(EXAMPLES/"grid.cylpath.json"))
+    limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
+    opts = dict(first_layer_flow_ratio=.94,flow_ratio=.97,cuff_flow_ratio=.87,
+                first_layer_cuff_flow_ratio=.88,cuff_width_mm=2,axial_link_mm=3,
+                lock_cuff_seams=True)
+    _,_,process = print_options(job,limits,opts)
+    assert (process.flow,process.first_layer_flow)==(.97,.94)
+    assert (process.cuff_flow,process.first_layer_cuff_flow)==(.87,.88)
+    assert process.axial_link_mm==3 and process.lock_cuff_seams
+    for key,bad in (("axial_link_mm",-1),("axial_link_mm",21),("cuff_flow_ratio",0),
+                    ("first_layer_cuff_flow_ratio",float("nan")),("lock_cuff_seams","off")):
+        with pytest.raises(ValueError):
+            print_options(job,limits,{**opts,key:bad})

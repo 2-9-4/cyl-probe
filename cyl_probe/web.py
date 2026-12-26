@@ -186,6 +186,12 @@ class PreviewServer(ThreadingHTTPServer):
                 job.start,job.end-process.vase_length)
             data = preview_data(gcode,model)
             summary = data["summary"]
+            # cylpath angles are unwrapped. Never silently shorten intentional
+            # long arcs. Flag imported wrap candidates before printing.
+            if process.vase_pitch is None:
+                summary["angular"]["source_wrap_candidates"] = sum(
+                    180. < abs(q[1]-p[1]) < 360.-1e-7
+                    for path in job.paths for p,q in zip(path,path[1:]))
             preview = gzip.compress(html_from_data(data).encode(),compresslevel=1)
             job_id = uuid4().hex
             stem = re.sub(r"[^a-zA-Z0-9_-]+","-",name.removesuffix(".cylpath.json")).strip("-")[:60]
@@ -305,6 +311,10 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
     flow = value("flow_ratio",.01,2,value("flow_percent",1,200,100)/100)
     process = Process(
         flow=flow,
+        cuff_flow=value("cuff_flow_ratio",.01,2),
+        first_layer_cuff_flow=value("first_layer_cuff_flow_ratio",.01,2),
+        axial_link_mm=value("axial_link_mm",0,20,0.),
+        lock_cuff_seams=flag("lock_cuff_seams"),
         max_flow=value("max_flow",.01,100),
         first_layer_speed=min(max_velocity,value("first_layer_speed",.1,300,job.speed)),
         first_layer_flow=value("first_layer_flow_ratio",.01,2),
