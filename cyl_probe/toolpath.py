@@ -177,6 +177,7 @@ class Process:
     first_layer_cuff_flow: float | None = None
     axial_link_mm: float = 0.
     lock_cuff_seams: bool = False
+    purge_cuff: bool = True
 
 
 def limits_from_dict(doc):
@@ -398,6 +399,7 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
             "first_layer_cuff_flow_ratio": process.first_layer_cuff_flow,
             "axial_link_mm": process.axial_link_mm,
             "lock_cuff_seams": process.lock_cuff_seams,
+            "purge_cuff": process.purge_cuff and job.anchor_ring_width > 0,
             "first_layer_height_mm": process.first_layer_height,
             "release_gap_mm": process.release_gap,
             "crown_tolerance_mm": process.crown_tolerance,
@@ -475,7 +477,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
     z_offset = number(process.z_offset, "Z offset", -10, 10)
     anchor_overtravel = number(
         process.first_layer_anchor_overtravel, "first-layer anchor overtravel", 0, 90)
-    for key in ("spiral_cuffs","uniform_speed","lock_cuff_seams"):
+    for key in ("spiral_cuffs","uniform_speed","lock_cuff_seams","purge_cuff"):
         if type(getattr(process,key)) is not bool:
             raise ValueError(f"{key} must be true or false")
     if process.vase_pitch is not None:
@@ -835,8 +837,9 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
     # A limit may be on the last short arc, well after the first axial line.
     pending_axial = []
 
-    def emit_path(path, is_anchor, layer, nozzle_h, bead_h, axial=False):
+    def emit_path(path, is_anchor, layer, nozzle_h, bead_h, axial=False, purge=False):
         nonlocal printed_path, previous_material_end, previous_axial_direction
+        path_speed = min(surface_speed,20.) if purge else surface_speed
         bead_area = section*(band_flow if is_anchor else flow)
         if layer == 1 and not is_anchor:
             path,is_overtravel = overtravel_ring(path,anchor_overtravel)
@@ -887,6 +890,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             emitted = np.round(start if link else prev,6)
             for index,(p,q) in enumerate(zip(path,path[1:])):
                 role = "cuff" if is_anchor else ("link" if link and index==0 else "grid")
+                if purge:
+                    role = "purge"
                 for target,length in subdivide(
                         crown,p,q,nozzle_h,bead_h,endpoint,rotary_radius=rotary_radius,
                         tolerance=tolerance):
@@ -902,7 +907,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                         continue
                     emitted = rounded
                     volume = length*bead_area
-                    seconds = max(length/surface_speed,xyz/limits.xyz_speed,da/limits.a_speed,
+                    seconds = max(length/path_speed,xyz/limits.xyz_speed,da/limits.a_speed,
                                   dz/limits.z_speed,volume/process.max_flow if process.max_flow else 0.)
                     distance = xyz if xyz else max(da,round(volume/area,7))
                     if distance <= 1e-8:
@@ -954,12 +959,22 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                 layer_paths = tuple(path for path, kind in classified if kind == "theta")
                 if not layer_paths:
                     raise ValueError(f"alternate layer {layer} has no theta paths")
-        anchor_paths = (
-            make_anchor_band(job.start, job.start + job.anchor_ring_width, layer,
-                             anchor_overtravel if layer == 1 else 0.0)
-            + make_anchor_band(job.end - job.anchor_ring_width, job.end, layer,
-                               anchor_overtravel if layer == 1 else 0.0)
-        )
+        overtravel = anchor_overtravel if layer == 1 else 0.
+        large_end = job.start + job.anchor_ring_width
+        large_band = make_anchor_band(job.start, large_end, layer, overtravel)
+        if layer == 1 and large_band and process.purge_cuff:
+            # Reserve the outer bead for priming without stacking plastic or
+            # extending the approved footprint toward the chuck.
+            station, seam = large_band[0][0]
+            purge_path = ((station, seam), (station, seam+360.))
+            emit_path(purge_path, True, layer, nozzle_h, bead_h, purge=True)
+            if process.spiral_cuffs:
+                pitch = job.width-height*(1.-math.pi/4.)
+                large_band = make_anchor_band(job.start+pitch, large_end, layer, overtravel)
+            else:
+                large_band = large_band[1:]
+        anchor_paths = large_band + make_anchor_band(
+            job.end - job.anchor_ring_width, job.end, layer, overtravel)
         body_paths = []
         axial_paths = set()
         cuff_guard = min(job.width*.5,job.anchor_ring_width*.5)

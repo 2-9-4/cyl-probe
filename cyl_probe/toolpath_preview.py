@@ -17,7 +17,7 @@ PARAMETERS_PREFIX = "; cyl-probe-slice-parameters-v1="
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 MOVE = re.compile(r";DRY G1 " + " ".join(f"{k}({NUMBER})" for k in "XYZAEF")
                   + r" ; layer=(\d+) kind=(start|travel|print|retract|prime)"
-                  + r"(?: surface_mm=(" + NUMBER + r"))?(?: role=(grid|cuff|link))?$")
+                  + r"(?: surface_mm=(" + NUMBER + r"))?(?: role=(grid|cuff|link|purge))?$")
 FAN = re.compile(r";DRY M106 S([0-9]{1,3}) ; layer=([0-9]{1,2})$")
 
 

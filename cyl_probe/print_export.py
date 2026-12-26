@@ -18,6 +18,10 @@ def executable_gcode(text, model, hotend, bed, junction=10, a_accel=None, *,
         if command.startswith("G1 "):
             record = records[record_index]
             record_index += 1
+            if record.kind == "start":
+                # Finish the initial XY traverse at clearance before heating.
+                body.extend([command, "M400", f"M190 S{bed:g}", f"M109 S{hotend:g}"])
+                continue
             if layer == 1 and record.layer > 1:
                 layer = record.layer
                 if later_hotend is not None and later_hotend != hotend:
@@ -52,7 +56,6 @@ def executable_gcode(text, model, hotend, bed, junction=10, a_accel=None, *,
     return (
         "; Rotary print. Prepare and arm the fixture before starting.\n"
         f"CYL_PRINT_BEGIN Z={z:.6f} A={a:.6f} JUNCTION={junction:.6f}{a_accel_arg}\n"
-        f"M190 S{bed:g}\nM109 S{hotend:g}\n"
         + "\n".join(body)
         + "\nCYL_PRINT_END\n"
     )

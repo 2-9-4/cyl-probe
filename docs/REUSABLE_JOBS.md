@@ -94,3 +94,16 @@ subdivisions. File progress approximates command count. Existing
 `CYL_PRINT_BEGIN`, `CYL_G1`, normal travel, temperature, fan and
 `CYL_PRINT_END` handling apply. The fit stays fixed throughout the print.
 Ordinary G1 commands outside the job keep their usual meaning.
+
+## Cuff purge and heating
+
+Both exports now stage XY at clearance over the first deposition station,
+wait for arrival with M400, then issue the bed and nozzle heat waits.
+With cuffs, the first station is the large-end rim. The outermost bead
+of the first layer is a dedicated 360° purge at up to 20 mm/s with the
+first-layer cuff flow and normal machine and volumetric limits. This
+replaces the outer ring, avoiding a double deposit. A spiral cuff starts
+one bead pitch inward after the purge. Cuffless designs, including
+single walls, heat at their first station and skip the purge. Fixed files
+already on disk need regeneration. Reusable files pick up this behavior
+at their next compilation.

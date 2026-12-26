@@ -24,7 +24,7 @@ def _positions(lines):
             absolute = True
             continue
         if code in ("CYL_PRINT_BEGIN","M83","M190","M109","M104","M140",
-                    "M106","M107","CYL_PRINT_END"):
+                    "M106","M107","M400","CYL_PRINT_END"):
             continue
         if code not in ("G1","CYL_G1") or not absolute:
             raise ValueError(f"Unsupported command or coordinate mode at line {number}")

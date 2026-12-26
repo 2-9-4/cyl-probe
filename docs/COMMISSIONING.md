@@ -575,3 +575,11 @@ interruption, corruption, partial scans, cancellation and wrong staging.
 Firefox exercised the reusable download, preview and settings round trip.
 Physical scan-to-print clearance, the return sweep to A0, first-layer
 contact, throughput and print quality need attended validation.
+
+## Large-end purge (2026-12-26)
+
+166 tests passed, including both axial directions, separate and spiral
+cuffs, single-turn coverage, surface speed and virtual SD startup order.
+A two-layer 96-point replay passed the native audit with 64,318 deposition
+moves. Its first XY traverse finished at clearance before heater waits,
+and the purge began at 20 mm/s. Physical priming remains unverified.

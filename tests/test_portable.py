@@ -240,7 +240,11 @@ def test_native_virtual_sd_start_to_finish(tmp_path,monkeypatch,mode):
             assert h.actions == ["TURN_OFF_HEATERS"]
         return
     assert outcome == "complete"
-    assert h.actions[:2] == (["returned","M190 S50"] if mode=="scan_first" else ["M190 S50","M109 S210"])
+    offset = int(mode=="scan_first")
+    if offset:
+        assert h.actions[0] == "returned"
+    assert h.actions[offset][0][2:] == (170.,0.,0.)
+    assert h.actions[offset+1:offset+4] == ["M400","M190 S50","M109 S210"]
     moves = [x for x in h.actions if isinstance(x,tuple)]
     assert any(length and length>0 for _,_,length in moves)
     assert h.pos[2] == 170. and h.pos[3] > 0.

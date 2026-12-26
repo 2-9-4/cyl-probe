@@ -714,13 +714,13 @@ def test_single_helical_wall_replaces_multilayer_artwork(direction):
     assert output.count("CYL_G1 ") == len(print_ids)
 
 
-def test_spiral_cuffs_are_two_runs_before_artwork():
+def test_spiral_cuffs_are_two_runs_before_artwork_without_purge():
     model = concentric()
     doc = document([[[15,30],[215,30]]],layers=1)
     doc["print"]["anchor_ring_width_mm"] = 5.
     limits = limits_from_dict(example_limits())
     job = job_from_dict(doc)
-    text = compile_job(job,model,limits,process=Process(spiral_cuffs=True))
+    text = compile_job(job,model,limits,process=Process(spiral_cuffs=True,purge_cuff=False))
     records = parse_gcode(text,model)
     runs = []
     for prev,r in zip(records,records[1:]):
@@ -789,7 +789,7 @@ def test_separate_cuff_and_body_flow_per_layer_with_volume_cap(spiral):
     records = parse_gcode(text,model)
     meta = json.loads(header_metadata(text)[1].split("=",1)[1])["process"]
     assert meta["cuff_flow_ratio"]==.85 and meta["first_layer_cuff_flow_ratio"]==1.1
-    ratios = {(1,"grid"):.91,(2,"grid"):.93,(1,"cuff"):1.1,(2,"cuff"):.85}
+    ratios = {(1,"purge"):1.1,(1,"grid"):.91,(2,"grid"):.93,(1,"cuff"):1.1,(2,"cuff"):.85}
     seen = set()
     for prev,r in zip(records,records[1:]):
         if r.kind!="print":
@@ -850,7 +850,7 @@ def test_links_exclude_different_stations_cuffs_theta_and_layer_transitions():
         assert records[i-1].role==records[i+1].role=="grid"
         assert records[i-1].layer==records[i+1].layer
     for layer in (1,2):
-        i=next(i for i,r in enumerate(records) if r.layer==layer and r.role=="cuff")
+        i=next(i for i,r in enumerate(records) if r.layer==layer and r.role in ("purge","cuff"))
         assert records[i-1].axes[3]%360==pytest.approx(0.)
 
 
@@ -944,3 +944,34 @@ def test_grid_reversals_are_distinct_from_wraps_and_repositions():
     assert angles["grid_turn_crossings"]==2
     assert angles["max_grid_move_deg"] <= 5.
     assert angles["max_travel_deg"] > 30.
+
+
+@pytest.mark.parametrize("spiral",[False,True])
+@pytest.mark.parametrize("direction",[1,-1])
+def test_large_cuff_purge_and_cold_staging(spiral,direction):
+    from cyl_probe.print_export import executable_gcode
+    doc = document([[[205,0],[25,0]]])
+    doc["print"].update(anchor_ring_width_mm=5.,print_speed_mm_s=80.)
+    model, _ = synthetic()
+    model = Model(model.x if direction==1 else model.x-400,model.p,direction)
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job_from_dict(doc),model,limits,
+                       process=Process(spiral_cuffs=spiral,uniform_speed=True))
+    records = parse_gcode(text,model)
+    ids = [i for i,r in enumerate(records) if r.role=="purge"]
+    assert ids and ids == list(range(ids[0],ids[-1]+1))
+    assert all(r.kind!="print" for r in records[:ids[0]])
+    assert all(records[i].layer==1 for i in ids)
+    assert abs(records[ids[-1]].axes[3]-records[ids[0]-1].axes[3]) == pytest.approx(360)
+    positions = Crown(model).material([r.axes for r in records])[:,0]
+    assert np.allclose(positions[ids],15.22,atol=.00001)
+    assert min(positions[i] for i,r in enumerate(records) if r.role=="cuff" and r.layer==1)>15.5
+    for i in ids:
+        p,q = records[i-1], records[i]
+        seconds = math.dist(p.axes[:3],q.axes[:3])*60/q.feed
+        assert q.surface_distance/seconds == pytest.approx(20.,abs=.001)
+    out = executable_gcode(text,model,210,55).splitlines()
+    start = next(i for i,line in enumerate(out) if line.startswith("G1 "))
+    assert "kind=start" in out[start] and "Z170.000000" in out[start]
+    assert out[start+1:start+4]==["M400","M190 S55","M109 S210"]
+    assert not any(line.startswith(("M104","M109","CYL_G1")) for line in out[:start])
