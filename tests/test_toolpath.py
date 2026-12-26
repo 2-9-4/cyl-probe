@@ -783,7 +783,7 @@ def test_separate_cuff_and_body_flow_per_layer_with_volume_cap(spiral):
     model = concentric()
     limits = limits_from_dict(example_limits())
     job = job_from_dict(doc)
-    settings = Process(flow=.93,first_layer_flow=.91,cuff_flow=.85,
+    settings = Process(purge_cuff=True,flow=.93,first_layer_flow=.91,cuff_flow=.85,
                        first_layer_cuff_flow=1.1,max_flow=1.,spiral_cuffs=spiral)
     text = compile_job(job,model,limits,process=settings)
     records = parse_gcode(text,model)
@@ -956,7 +956,7 @@ def test_large_cuff_purge_and_cold_staging(spiral,direction):
     model = Model(model.x if direction==1 else model.x-400,model.p,direction)
     limits = limits_from_dict(example_limits())
     text = compile_job(job_from_dict(doc),model,limits,
-                       process=Process(spiral_cuffs=spiral,uniform_speed=True))
+                       process=Process(purge_cuff=True,spiral_cuffs=spiral,uniform_speed=True,travel_margin=.5))
     records = parse_gcode(text,model)
     ids = [i for i,r in enumerate(records) if r.role=="purge"]
     assert ids and ids == list(range(ids[0],ids[-1]+1))
@@ -964,8 +964,10 @@ def test_large_cuff_purge_and_cold_staging(spiral,direction):
     assert all(records[i].layer==1 for i in ids)
     assert abs(records[ids[-1]].axes[3]-records[ids[0]-1].axes[3]) == pytest.approx(360)
     positions = Crown(model).material([r.axes for r in records])[:,0]
-    assert np.allclose(positions[ids],15.22,atol=.00001)
-    assert min(positions[i] for i,r in enumerate(records) if r.role=="cuff" and r.layer==1)>15.5
+    assert np.allclose(positions[ids],13.,atol=.00001)
+    assert min(min(positions[i-1:i+1]) for i,r in enumerate(records) if r.role=="cuff" and r.layer==1)==pytest.approx(15.22)
+    first_cuff = next(i for i,r in enumerate(records) if r.role=="cuff")
+    assert any(r.axes[2]==limits.safe_z for r in records[ids[-1]+1:first_cuff])
     for i in ids:
         p,q = records[i-1], records[i]
         seconds = math.dist(p.axes[:3],q.axes[:3])*60/q.feed
@@ -975,3 +977,11 @@ def test_large_cuff_purge_and_cold_staging(spiral,direction):
     assert "kind=start" in out[start] and "Z170.000000" in out[start]
     assert out[start+1:start+4]==["M400","M190 S55","M109 S210"]
     assert not any(line.startswith(("M104","M109","CYL_G1")) for line in out[:start])
+
+
+def test_mandrel_purge_rejects_design_in_reserved_strip():
+    doc = document()
+    doc["surface"]["s_start_mm"] = 13.
+    with pytest.raises(ValueError,match="purge would overlap"):
+        compile_job(job_from_dict(doc),concentric(),limits_from_dict(example_limits()),
+                    process=Process(purge_cuff=True))

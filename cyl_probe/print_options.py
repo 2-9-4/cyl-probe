@@ -56,6 +56,7 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
     first_fan = value("first_layer_fan",0,100)
     flow = value("flow_ratio",.01,2,value("flow_percent",1,200,100)/100)
     process = Process(
+        purge_cuff=True,
         flow=flow,
         cuff_flow=value("cuff_flow_ratio",.01,2),
         first_layer_cuff_flow=value("first_layer_cuff_flow_ratio",.01,2),

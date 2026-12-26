@@ -95,15 +95,16 @@ subdivisions. File progress approximates command count. Existing
 `CYL_PRINT_END` handling apply. The fit stays fixed throughout the print.
 Ordinary G1 commands outside the job keep their usual meaning.
 
-## Cuff purge and heating
+## Mandrel collar purge and heating
 
-Both exports now stage XY at clearance over the first deposition station,
-wait for arrival with M400, then issue the bed and nozzle heat waits.
-With cuffs, the first station is the large-end rim. The outermost bead
-of the first layer is a dedicated 360° purge at up to 20 mm/s with the
-first-layer cuff flow and normal machine and volumetric limits. This
-replaces the outer ring, avoiding a double deposit. A spiral cuff starts
-one bead pitch inward after the purge. Cuffless designs, including
-single walls, heat at their first station and skip the purge. Fixed files
-already on disk need regeneration. Reusable files pick up this behavior
-at their next compilation.
+The slicer stages XY at clearance over the constant-radius mandrel collar,
+waits for arrival with M400 and then issues the bed and nozzle heat waits.
+A separate sacrificial turn runs 2 mm toward the large end from the fitted
+transition (S=13 mm), at up to 20 mm/s with first-layer cuff flow. The
+nozzle lifts to full clearance before moving to the part. Both printed
+cuffs retain their complete paths. Single walls and cuffless designs also
+get the purge. Designs overlapping the purge strip are rejected.
+
+Verify the full sweep and end clearance. Remove any leftover purge ring
+before repeating a job. Regenerate older fixed files. Reusable files pick
+up this behavior on their next compilation.

@@ -177,7 +177,7 @@ class Process:
     first_layer_cuff_flow: float | None = None
     axial_link_mm: float = 0.
     lock_cuff_seams: bool = False
-    purge_cuff: bool = True
+    purge_cuff: bool = False
 
 
 def limits_from_dict(doc):
@@ -399,7 +399,7 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
             "first_layer_cuff_flow_ratio": process.first_layer_cuff_flow,
             "axial_link_mm": process.axial_link_mm,
             "lock_cuff_seams": process.lock_cuff_seams,
-            "purge_cuff": process.purge_cuff and job.anchor_ring_width > 0,
+            "purge_cuff": process.purge_cuff,
             "first_layer_height_mm": process.first_layer_height,
             "release_gap_mm": process.release_gap,
             "crown_tolerance_mm": process.crown_tolerance,
@@ -674,7 +674,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                     if previous_material_end is not None else math.inf)
                 if travel_distance < process.no_hop_under_mm:
                     clearance = float(cursor[2])
-                elif process.travel_margin is not None:
+                elif previous_material_end is not None and process.travel_margin is not None:
                     clearance = sweep.travel_z(
                         cursor,target,limits.safe_z,process.travel_margin)
                 else:
@@ -873,7 +873,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                     if previous_material_end is not None else math.inf)
                 if travel_distance < process.no_hop_under_mm:
                     clearance = float(prev[2])
-                elif process.travel_margin is not None:
+                elif previous_material_end is not None and process.travel_margin is not None:
                     clearance = sweep.travel_z(prev,start,limits.safe_z,process.travel_margin)
                 if limits.retract:
                     emit(prev,-limits.retract,60*limits.retract_speed,layer,"retract")
@@ -962,17 +962,15 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         overtravel = anchor_overtravel if layer == 1 else 0.
         large_end = job.start + job.anchor_ring_width
         large_band = make_anchor_band(job.start, large_end, layer, overtravel)
-        if layer == 1 and large_band and process.purge_cuff:
-            # Reserve the outer bead for priming without stacking plastic or
-            # extending the approved footprint toward the chuck.
-            station, seam = large_band[0][0]
-            purge_path = ((station, seam), (station, seam+360.))
-            emit_path(purge_path, True, layer, nozzle_h, bead_h, purge=True)
-            if process.spiral_cuffs:
-                pitch = job.width-height*(1.-math.pi/4.)
-                large_band = make_anchor_band(job.start+pitch, large_end, layer, overtravel)
-            else:
-                large_band = large_band[1:]
+        if layer == 1 and process.purge_cuff:
+            # S increases toward the small end, independent of machine X sign.
+            station = COLLAR - 2.
+            if station + job.width > min(job.start, COLLAR):
+                raise ValueError("Mandrel collar purge would overlap the design or taper")
+            emit_path(((station, 0.), (station, 360.)), True, layer,
+                      nozzle_h, bead_h, purge=True)
+            # Force full clearance even for a nearby first artwork stroke.
+            previous_material_end = None
         anchor_paths = large_band + make_anchor_band(
             job.end - job.anchor_ring_width, job.end, layer, overtravel)
         body_paths = []

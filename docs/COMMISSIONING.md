@@ -583,3 +583,12 @@ cuffs, single-turn coverage, surface speed and virtual SD startup order.
 A two-layer 96-point replay passed the native audit with 64,318 deposition
 moves. Its first XY traverse finished at clearance before heater waits,
 and the purge began at 20 mm/s. Physical priming remains unverified.
+
+## Mandrel collar correction (2026-12-26)
+
+The dedicated purge now occupies the mandrel collar, independent of the
+printed cuff. All 167 tests passed. Replaying the two-layer job with the
+latest 96-point scan (0.0334 mm fit RMS) passed the native planner with
+64,216 deposition moves. The initial clearance move ended 2 mm into the
+constant-radius region before heater waits. The purge is followed by a
+full lift. Physical adhesion, removal and clearance remain unverified.

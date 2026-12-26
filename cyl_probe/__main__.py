@@ -104,14 +104,14 @@ def main():
                 f.write(data)
             print("Reusable rotary job. Klipper checks process settings, scan and motion at start.")
         elif args.cmd == "compile":
-            from .toolpath import read_object, job_from_dict, model_from_profile, limits_from_dict, compile_job
+            from .toolpath import Process, read_object, job_from_dict, model_from_profile, limits_from_dict, compile_job
             from .toolpath_preview import render_html
             if args.preview.exists() or args.preview.resolve() == args.output.resolve():
                 raise ValueError("preview output must be a new, distinct path")
             model = model_from_profile(read_object(args.profile))
             gcode = compile_job(job_from_dict(read_object(args.job)), model,
                                 limits_from_dict(read_object(args.limits)), args.radius_tolerance,
-                                source_name=args.job.name)
+                                source_name=args.job.name, process=Process(purge_cuff=True))
             html = render_html(gcode, model)
             # No output until both compilation and independent parsing succeed.
             with args.output.open("x") as f:

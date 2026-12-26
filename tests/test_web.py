@@ -151,7 +151,8 @@ def test_preview_and_upload_with_latest_scan(tmp_path, monkeypatch):
                 wall = json.load(response)
             assert wall["vase_pitch_mm"] == .4
             assert wall["axial_placement"]["end"]-wall["axial_placement"]["start"] == pytest.approx(12.)
-            assert wall["summary"]["deposition_runs"] == wall["summary"]["layers"] == 1
+            assert wall["summary"]["deposition_runs"] == 2  # purge plus continuous wall
+            assert wall["summary"]["layers"] == 1
             assert wall["first_layer_radial_mm"] == pytest.approx(.245)
             assert wall["summary"]["surface_length_mm"]>6000
             assert not moonraker.uploaded

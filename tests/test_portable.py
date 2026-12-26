@@ -13,7 +13,7 @@ from cyl_probe.calibration import fit_machine
 from cyl_probe.fixtures import synthetic
 from cyl_probe.portable import decode_job, encode_job, prepare
 from cyl_probe.print_export import executable_gcode
-from cyl_probe.toolpath import (compile_job, job_from_dict, limits_from_dict,
+from cyl_probe.toolpath import (Process, compile_job, job_from_dict, limits_from_dict,
                                model_from_profile, read_object)
 from klipper_extras.cyl_probe_scan import CylProbeScan
 
@@ -77,7 +77,7 @@ def test_same_file_refits_and_matches_fixed_export(tmp_path,monkeypatch,directio
         info,commands = prepare(recipe,current,limits,snapshot(),None)
         profile = fit_machine(current["rows"],current["seed"],direction)
         model = model_from_profile(profile)
-        dry = compile_job(job_from_dict(SOURCE),model,limits,rotary_radius=60.)
+        dry = compile_job(job_from_dict(SOURCE),model,limits,rotary_radius=60.,process=Process(purge_cuff=True))
         expected = executable_gcode(dry,model,a_accel=300.,**TARGETS)
         assert commands == expected.split("\n",1)[1]
         assert commands.count("\n") == info["commands"]
