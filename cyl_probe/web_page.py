@@ -26,6 +26,8 @@ PAGE = """<!doctype html>
   input[type=number]::placeholder { color: #647988; }
   #settingsJson { display: block; width: 100%; min-height: 10rem; margin: 12px 0; font: 14px monospace; }
   #settingsStatus, #angular { color: #36566b; overflow-wrap: anywhere; }
+  #settingsStatus:empty { display: none; }
+  #presets { margin-top: 12px; }
   summary { cursor: pointer; font-weight: 600; }
   .check { display: flex; align-items: center; gap: 8px; }
   .metrics { display: flex; flex-wrap: wrap; gap: 14px 24px; margin: 0 0 14px; }
@@ -45,17 +47,17 @@ PAGE = """<!doctype html>
   <h1>Rotary toolpath preview</h1>
   <p id="profile" aria-live="polite">Reading active profile…</p>
   <section>
+    <div class="controls">
+      <button id="saveJson" type="button">Save settings JSON</button>
+      <button id="chooseJson" type="button">Load settings JSON</button>
+      <input id="loadJson" type="file" accept=".json,application/json" hidden>
+    </div>
+    <p id="settingsStatus" role="status"></p>
     <details id="presets">
-      <summary>Save or load slicer settings</summary>
-      <p>Includes print temperatures, blank fields and mode switches. The design, machine limits and scan stay separate. Loading requires a new preview.</p>
-      <div class="controls">
-        <button id="saveJson" type="button">Download settings</button>
-        <button id="showJson" type="button">Show current JSON</button>
-        <label>Load settings file<input id="loadJson" type="file" accept=".json,application/json"></label>
-      </div>
+      <summary>Copy or paste settings JSON</summary>
+      <button id="showJson" type="button">Show current JSON</button>
       <textarea id="settingsJson" aria-label="Slicer settings JSON" spellcheck="false" placeholder="Paste settings JSON here, or show current settings to copy them."></textarea>
       <button id="applyJson" type="button">Apply JSON</button>
-      <p id="settingsStatus" role="status"></p>
     </details>
     <hr>
     <form id="compile">
@@ -276,6 +278,7 @@ el("saveJson").onclick = () => presetAction(() => {
   return "Settings download requested.";
 });
 el("applyJson").onclick = () => presetAction(() => applySettings(el("settingsJson").value));
+el("chooseJson").onclick = () => el("loadJson").click();
 el("loadJson").onchange = () => presetAction(async () => {
   const file = el("loadJson").files[0];
   el("loadJson").value = "";
@@ -362,6 +365,7 @@ el("compile").addEventListener("submit", async event => {
   }
   busy = true;
   el("inputs").disabled = true;
+  el("chooseJson").disabled = true;
   el("status").textContent = "Building preview…";
   el("result").hidden = true;
   el("preview").hidden = true;
@@ -394,6 +398,7 @@ el("compile").addEventListener("submit", async event => {
   } finally {
     busy = false;
     el("inputs").disabled = false;
+    el("chooseJson").disabled = false;
   }
 });
 

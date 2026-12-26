@@ -109,12 +109,12 @@ The retract length and retract/prime speed inputs override the job defaults.
 
 ## Reuse settings
 
-Expand **Save or load slicer settings**. Use **Download settings** and
-**Load settings file**, or copy **Show current JSON** and paste it back
-with **Apply JSON**. The `cyl-probe-settings-v1` object contains the full
-set of numeric fields and switches, including temperatures, disabled modes
-and blank values represented by `null`. It stays in the browser until you
-save it. The source design, measured profile and machine limits stay separate.
+Use **Save settings JSON** at the top of the slicer to download the current
+settings. **Load settings JSON** opens a file picker and applies the selected
+preset. For clipboard use, expand **Copy or paste settings JSON** and use
+**Show current JSON** or **Apply JSON**. The `cyl-probe-settings-v1` object
+contains the full set of numeric fields and switches, including temperatures,
+disabled modes and blank values represented by `null`.
 Unknown settings, missing keys and out-of-range values are rejected before
 the form changes. Loading clears the previous preview. Review temperatures
 and generate a fresh preview to check geometry and current machine limits.
