@@ -527,3 +527,20 @@ shaft, mandrel and shell with separate witness marks. A hypothetical
 with direction changes instead warrants checking backlash and load.
 The software replay cannot establish physical tracking, effective
 gearing, grip, thermal movement or bead placement.
+
+## Slicer deployment after the four-layer job (2026-12-25)
+
+Before the web update, Moonraker already reported a different Klipper
+process with the 96-point scanner loaded. The Pi checkout fast-forwarded
+through `a201b91`. The changed modules and installed scanner symlink matched
+the development hashes. Only the idle web service was restarted. Klipper
+kept the same PID across that deployment. The LAN page exposed the new
+controls. A two-layer preview on the Pi returned 301 moves, four links with
+a 2.065 mm upper bound and the requested four flow ratios in the commented
+download. The saved 180-point fit remained active.
+
+At verification the printer was in standby, XYZ unhomed, both heater targets
+zero, both overrides at 100% and the scanner disarmed at index zero. No
+print upload, G-code command, heater change or motion was issued. The
+operator still needs to verify clearance and establish homing and physical
+rotary registration before use.
