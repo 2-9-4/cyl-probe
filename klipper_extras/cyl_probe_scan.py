@@ -535,6 +535,10 @@ class CylProbeScan:
         self.gcode.run_script_from_command("M220 S100\nM221 S100")
 
     def print_end(self,gcmd):
+        self._finish_print()
+        self.gcode.run_script_from_command("M18")
+
+    def _finish_print(self):
         self.gcode.run_script_from_command("M400\nTURN_OFF_HEATERS\nM107")
         toolhead = self.printer.lookup_object("toolhead")
         toolhead._cyl_probe_surface_distance = None
@@ -568,7 +572,7 @@ class CylProbeScan:
         if self.print_corner is None and not active_job:
             return ordinary(gcmd)
         self.printer.lookup_object("pause_resume").cmd_CANCEL_PRINT(gcmd)
-        self.print_end(gcmd)
+        self._finish_print()
 
     def _cold_check(self):
         if not self.cold_probe:

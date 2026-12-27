@@ -172,6 +172,10 @@ class Harness:
         self.gm.axis_map["A"] = 4
         self.gm.base_position.append(0.)
         s = self.s = CylProbeScan(cfg)
+        def motor_off(cmd):
+            self.actions.append(cmd.get_commandline())
+            s.invalidate()
+        self.gc.register_command("M18",motor_off)
         s.rotary = rotary
         s._objects = lambda:(self.th,None,None,4,0.)
         s._watch_motors = lambda th:None
@@ -278,7 +282,7 @@ def test_native_virtual_sd_start_to_finish(tmp_path,monkeypatch,mode):
     moves = [x for x in h.actions if isinstance(x,tuple)]
     assert any(length and length>0 for _,_,length in moves)
     assert h.pos[2] == s.clearance and h.pos[3] > 0.
-    assert h.actions[-3:] == ["M400","TURN_OFF_HEATERS","M107"]
+    assert h.actions[-4:] == ["M400","TURN_OFF_HEATERS","M107","M18"]
     assert s.print_corner is None and s.rotary.instant_corner_v == 1.
 
 @native

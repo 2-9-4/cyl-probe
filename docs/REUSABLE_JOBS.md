@@ -98,6 +98,11 @@ subdivisions. File progress approximates command count. Existing
 `CYL_PRINT_END` handling apply. The fit stays fixed throughout the print.
 Ordinary G1 commands outside the job keep their usual meaning.
 
+On successful completion, the nozzle retracts and lifts to clearance.
+`CYL_PRINT_END` waits for that motion, shuts off the heaters and part fan,
+restores the rotary planner limits and sends `M18` to disable the motors.
+Home the printer and re-establish the physical A index before the next job.
+
 ## Mandrel collar purge and heating
 
 The slicer stages XY at clearance over the constant-radius mandrel collar,
