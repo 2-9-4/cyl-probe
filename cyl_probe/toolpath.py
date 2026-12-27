@@ -180,7 +180,7 @@ class Process:
     purge_cuff: bool = False
 
 
-def limits_from_dict(doc):
+def limits_from_dict(doc, *, scanner_clearance=None):
     axes = []
     for name in "xyza":
         pair = doc[name]
@@ -190,7 +190,11 @@ def limits_from_dict(doc):
         if hi <= lo:
             raise ValueError(f"invalid {name} limits")
         axes.append((lo, hi))
-    return Limits(tuple(axes), number(doc["safe_z_mm"], "clearance", *axes[2]),
+    clearance = (
+        number(doc["safe_z_mm"], "safe_z_mm", *axes[2]) if scanner_clearance is None
+        else number(scanner_clearance, "scanner clearance_z (within print Z limits)", *axes[2])
+    )
+    return Limits(tuple(axes), clearance,
                   number(doc["xyz_speed_mm_s"], "XYZ speed", .1, 200),
                   number(doc["a_speed_deg_s"], "A speed", .1, 360),
                   number(doc["z_speed_mm_s"], "Z speed", .1, 30),
@@ -468,7 +472,7 @@ def vase_job(job, pitch, length=None):
 
 
 def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
-                source_name=None, rotary_radius=None):
+                source_name=None, rotary_radius=None, offset_clearance=True):
     """Return commented G-code. All numeric limits are user declarations,
     and no check here qualifies the actual machine/supports/homing."""
     check_design(job, model, radius_tolerance)
@@ -525,9 +529,11 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         "A travel speed", .1, 600)
     if process.a_accel is not None:
         number(process.a_accel,"A acceleration",.1,100_000)
-    limits = replace(limits, safe_z=limits.safe_z+z_offset)
+    clearance_setting = "safe_z_mm plus job z_offset" if offset_clearance else "scanner clearance_z"
+    if offset_clearance:
+        limits = replace(limits, safe_z=limits.safe_z+z_offset)
     if not limits.axes[2][0] <= limits.safe_z <= limits.axes[2][1]:
-        raise ValueError("Z offset moves clearance Z outside declared limits")
+        raise ValueError(f"{clearance_setting} gives Z{limits.safe_z:.3f}, outside declared Z limits")
     crown = Crown(model,z_offset)
     # Conservative bound over entire mandrel rotation + planned thickness.
     # Even this does not bound chuck, brackets or nozzle body collisions.
@@ -537,9 +543,11 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
               + model.radius(t)+build_height)
         for t in (-COLLAR,0,LENGTH-COLLAR)
     )
-    swept += z_offset
+    swept += z_offset if offset_clearance else max(0., z_offset)
     if limits.safe_z < swept+1:
-        raise ValueError("clearance Z must exceed modeled swept envelope plus 1 mm")
+        raise ValueError(f"The clearance Z{limits.safe_z:.3f} is below Z{swept+1:.3f}, "
+                         "the modeled swept envelope plus 1 mm. "
+                         f"Review {clearance_setting} and the print route.")
     from .toolpath_preview import fingerprint
     from .travel import MandrelSweep, order_paths
     sweep = MandrelSweep(crown,build_height)

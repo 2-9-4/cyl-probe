@@ -664,7 +664,9 @@ class CylProbeScan:
         if len(p) <= idx or not all(math.isfinite(v) for v in p):
             raise ValueError("Invalid toolhead position")
         if require_clear and p[2] < self.clearance-1e-5:
-            raise ValueError("Manually move to verified clearance Z first")
+            raise ValueError("Current Z%.3f is below clearance_z=%.3f. "
+                             "Stage at the verified clearance Z before retrying." %
+                             (p[2],self.clearance))
         return p,st
 
     def _bounds(self,point,zoffset,helper,st, start_z=None):
@@ -675,8 +677,20 @@ class CylProbeScan:
             raise ValueError("Point outside reviewed XY envelope")
         lo = expected + zoffset - self.window
         hi = expected + zoffset + self.window
-        if lo < max(self.floor,helper.z_min_position) or hi >= self.clearance:
-            raise ValueError("Contact window outside reviewed Z envelope")
+        floor = max(self.floor,helper.z_min_position)
+        if lo < floor:
+            setting = ("safe_min_z" if self.floor >= helper.z_min_position
+                       else "probe minimum Z")
+            raise ValueError("Contact window at X%.3f Y%.3f A%.3f ends at raw Z%.3f, "
+                             "below %s=%.3f. Review contact_window and the expected "
+                             "contact Z before changing the lower limit." %
+                             (x,y,a,lo,setting,floor))
+        if hi >= self.clearance:
+            raise ValueError("Contact window at X%.3f Y%.3f A%.3f reaches raw Z%.3f, "
+                             "which must be below clearance_z=%.3f. Review clearance_z "
+                             "against the fixture sweep, and check radius, shaft_z "
+                             "and contact_window against the measured geometry." %
+                             (x,y,a,hi,self.clearance))
         if (self.clearance if start_z is None else start_z)-lo > self.max_travel:
             raise ValueError("Probe travel exceeds configured maximum")
         mn,mx = st["axis_minimum"],st["axis_maximum"]
@@ -802,12 +816,13 @@ class CylProbeScan:
             if outside_machine:
                 issues.append("%d points outside machine XYZ limits"%outside_machine)
             if low[1]<self.floor:
-                issues.append("lowest raw probe endpoint is below SAFE_MIN_Z")
+                issues.append("lowest raw probe endpoint is below safe_min_z=%.3f"%self.floor)
             lowest_approach=self._approach_z(low[0],zoff)
             if lowest_approach-low[1]>self.max_travel:
                 issues.append("probe travel from conformal approach exceeds MAX_PROBE_TRAVEL")
             if high[2]>=self.clearance:
-                issues.append("probe window reaches clearance Z")
+                issues.append("highest raw probe endpoint must be below clearance_z=%.3f"%
+                              self.clearance)
             lines.append("Dry bounds: "+("PASS" if not issues else "REVIEW: "+"; ".join(sorted(set(issues)))))
             lines.append("This report checks configured coordinates only; inspect physical clearance and miss-safe endpoints before arming.")
         except (ValueError,AttributeError,OSError,KeyError,TypeError) as e:

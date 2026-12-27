@@ -67,7 +67,9 @@ class CylJob:
             raise ValueError("Rotary job requires installed fixture and native A")
         pos, head = s._state(th, idx)
         if before_scan and (abs(pos[idx]) > .001 or abs(pos[2] - s.clearance) > .001):
-            raise ValueError("Stage at indexed A0 and scanner clearance before scan-first")
+            raise ValueError("Stage at physical A0 and scanner clearance_z=%.3f before "
+                             "scan-first (current A%.3f Z%.3f)" %
+                             (s.clearance,pos[idx],pos[2]))
         s._watch_motors(th)
         settings = planner_settings(dict(
             toolhead=head, cyl_probe_scan=status,
@@ -83,8 +85,9 @@ class CylJob:
         tree = Path(sys.modules["toolhead"].__file__).resolve().parents[1]
         request = dict(path=self.path, digest=digest, scan=scan, settings=settings,
                        tree=str(tree), limits=self.limits)
-        if self.scan_first and not self.checked:
-            request["scan_clearance"] = self.scanner.clearance
+        if self.scan_first:
+            request["scan_first_clearance"] = self.scanner.clearance
+            request["check_only"] = not self.checked
         self.output = tempfile.TemporaryFile()
         self.errors = tempfile.TemporaryFile()
         with tempfile.TemporaryFile() as data:
@@ -146,9 +149,12 @@ class CylJob:
             if not first.startswith("CYL_PRINT_BEGIN ") or self._snapshot() != self.snapshot:
                 raise ValueError("Rotary preflight or machine state changed")
             if self.scan_first:
-                if (abs(info["start_a"]) > .001 or abs(info["start_z"]-s.clearance) > .001
-                        or s.loaded_scan or s.index != len(s.points)):
-                    raise ValueError("Scan-first needs live rows, A0 and scanner clearance Z")
+                if s.loaded_scan or s.index != len(s.points):
+                    raise ValueError("Scan-first requires a complete live scan")
+                if abs(info["start_a"]) > .001 or abs(info["start_z"]-s.clearance) > .001:
+                    raise ValueError("Compiled scan-first start A%.3f Z%.3f must match A0 "
+                                     "and scanner clearance_z=%.3f" %
+                                     (info["start_a"],info["start_z"],s.clearance))
                 th, _, _, idx, _ = s._objects()
                 s._cold_check()
                 s._rotate(th, idx, 0.)

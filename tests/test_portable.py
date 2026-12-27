@@ -1,5 +1,6 @@
 """Reusable file regressions, including Klipper's actual virtual SD dispatcher."""
 from contextlib import nullcontext
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 
 from cyl_probe.calibration import fit_machine
 from cyl_probe.fixtures import synthetic
-from cyl_probe.portable import decode_job, encode_job, prepare
+from cyl_probe.portable import decode_job, encode_job, main, prepare
 from cyl_probe.print_export import executable_gcode
 from cyl_probe.toolpath import (Process, compile_job, job_from_dict, limits_from_dict,
                                model_from_profile, read_object)
@@ -103,6 +104,32 @@ def test_preflight_fails_closed(tmp_path,monkeypatch):
         prepare(recipe,current,limits,snapshot(),None)
 
 
+def test_scan_first_precheck_uses_scanner_clearance(tmp_path,monkeypatch,capsys):
+    path,digest = file_job(tmp_path,dict(z_offset=.1))
+    doc = read_object(LIMITS)
+    del doc["safe_z_mm"]
+    limits = tmp_path/"limits.json"
+    limits.write_text(json.dumps(doc))
+    request = dict(path=str(path),digest=digest,limits=str(limits),settings=snapshot(),
+                   scan_first_clearance=171.,check_only=True)
+    monkeypatch.setattr("sys.stdin",StringIO(json.dumps(request)))
+    main()
+    assert json.loads(capsys.readouterr().out) == {"checked":True}
+
+
+def test_scan_first_precheck_for_running_klipper(tmp_path,monkeypatch,capsys):
+    path,digest = file_job(tmp_path,dict(z_offset=.1))
+    request = dict(path=str(path),digest=digest,limits=str(LIMITS),settings=snapshot(),
+                   scan_clearance=170.1)
+    monkeypatch.setattr("sys.stdin",StringIO(json.dumps(request)))
+    main()
+    assert json.loads(capsys.readouterr().out) == {"checked":True}
+    request["scan_clearance"] = 171.
+    monkeypatch.setattr("sys.stdin",StringIO(json.dumps(request)))
+    with pytest.raises(ValueError,match="safe_z_mm.*z_offset.*clearance_z"):
+        main()
+
+
 class Mutex(nullcontext):
     def test(self):
         return False
@@ -181,6 +208,9 @@ def test_native_virtual_sd_start_to_finish(tmp_path,monkeypatch,mode):
     path,_ = file_job(tmp_path,dict(layers=2,z_offset=.1 if mode=="shifted_scan_first" else 0))
     h = Harness(path,monkeypatch)
     s = h.s
+    if mode == "shifted_scan_first":
+        # The job offset and the limits file disagree with the live scanner Z.
+        s.clearance = h.pos[2] = 171.
     current = scan()
     if mode == "corrupt_scan_first":
         path.write_bytes(path.read_bytes()[:-60])
@@ -192,7 +222,7 @@ def test_native_virtual_sd_start_to_finish(tmp_path,monkeypatch,mode):
         s.test_passed = True
         h.gc.run_script("CYL_PRINT_ARM CONFIRM=1 SCAN_FIRST=1")
         def measure(cmd, point, move):
-            assert mode in ("scan_first","probe_fault")
+            assert mode in ("scan_first","shifted_scan_first","probe_fault")
             if mode == "probe_fault":
                 raise ValueError("probe fault")
             assert move and not h.actions
@@ -227,8 +257,8 @@ def test_native_virtual_sd_start_to_finish(tmp_path,monkeypatch,mode):
             h.gm.move_with_transform = invalidate
     outcome = h.run()
     assert not s.print_armed and not s.armed and not s.job.path
-    if mode not in ("loaded","scan_first"):
-        errors = {"corrupt_scan_first":"rotary job", "shifted_scan_first":"clearance",
+    if mode not in ("loaded","scan_first","shifted_scan_first"):
+        errors = {"corrupt_scan_first":"rotary job",
                   "probe_fault":"probe fault", "partial":"Complete a scan",
                   "disarmed":"CYL_PRINT_ARM", "bad_pose":"physically indexed",
                   "corrupt":"rotary job", "planner":"Planner rejected",
@@ -240,14 +270,14 @@ def test_native_virtual_sd_start_to_finish(tmp_path,monkeypatch,mode):
             assert h.actions == ["TURN_OFF_HEATERS"]
         return
     assert outcome == "complete"
-    offset = int(mode=="scan_first")
+    offset = int(mode.endswith("scan_first"))
     if offset:
         assert h.actions[0] == "returned"
-    assert h.actions[offset][0][2:] == (170.,0.,0.)
+    assert h.actions[offset][0][2:] == (s.clearance,0.,0.)
     assert h.actions[offset+1:offset+4] == ["M400","M190 S50","M109 S210"]
     moves = [x for x in h.actions if isinstance(x,tuple)]
     assert any(length and length>0 for _,_,length in moves)
-    assert h.pos[2] == 170. and h.pos[3] > 0.
+    assert h.pos[2] == s.clearance and h.pos[3] > 0.
     assert h.actions[-3:] == ["M400","TURN_OFF_HEATERS","M107"]
     assert s.print_corner is None and s.rotary.instant_corner_v == 1.
 

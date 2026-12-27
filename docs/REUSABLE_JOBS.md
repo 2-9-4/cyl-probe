@@ -55,8 +55,11 @@ unmodified file from its beginning. Do not stream the lines from a console.
 - **Scan at start, experimental.** Begin with a fresh cold scanner arm,
   a passed bounded point test, empty scan buffer and physical A0 at scan
   clearance. Check the full sweep including the return to A0 from the final
-  scan angle and the path from the final XY to the print. The file must
-  start at A0 and scanner clearance. Use
+  scan angle and the path from the final XY to the print. Set
+  `initial_a_deg` to 0 in the limits file. Staging and full-clearance moves
+  use the scanner's active `clearance_z`. The job's Z offset applies to the
+  print path. The limits file's `safe_z_mm` is used for selected-scan jobs
+  and standalone previews and exports. Use
   `CYL_PRINT_ARM CONFIRM=1 SCAN_FIRST=1` and start the same file. This
   one-shot arm authorizes the full scan, return and print. The file cannot
   arm itself, discard existing rows, home or set the index. A file and
