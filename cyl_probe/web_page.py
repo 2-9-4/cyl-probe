@@ -18,11 +18,11 @@ PAGE = """<!doctype html>
   legend { font-weight: 700; padding: 0; margin-bottom: 10px; }
   fieldset p { font-size: .9rem; color: #36566b; line-height: 1.5; }
   .mode { background: #eef7f7; padding: 14px; border-radius: 8px; }
-  input:disabled { background: #edf1f4; color: #647988; }
+  input:disabled, select:disabled { background: #edf1f4; color: #647988; }
   #vaseNote { font-weight: 600; color: #843e00; }
   .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(162px, 1fr)); gap: 12px; }
-  input { max-width: 100%; font: inherit; }
-  input[type=number] { width: 100%; padding: 7px 9px; border: 1px solid #a9bfcd; border-radius: 6px; }
+  input, select { max-width: 100%; font: inherit; }
+  input[type=number], select { width: 100%; padding: 7px 9px; border: 1px solid #a9bfcd; border-radius: 6px; }
   input[type=number]::placeholder { color: #647988; }
   #settingsJson { display: block; width: 100%; min-height: 10rem; margin: 12px 0; font: 14px monospace; }
   #settingsStatus, #angular { color: #36566b; overflow-wrap: anywhere; }
@@ -72,6 +72,13 @@ PAGE = """<!doctype html>
         <fieldset class="mode">
           <legend>Path continuity</legend>
           <div class="settings">
+            <label>Grid path order
+              <select name="grid_path_order">
+                <option value="auto">Automatic</option>
+                <option value="axial_first">Axial lines first</option>
+                <option value="theta_first">Theta paths first</option>
+              </select>
+            </label>
             <label class="check"><input name="uniform_speed" type="checkbox" checked> Hold one surface speed per stroke</label>
             <label class="check"><input name="spiral_cuffs" type="checkbox"> Spiral cuffs</label>
             <label class="check"><input name="lock_cuff_seams" type="checkbox"> Repeat cuff seam angles across layers</label>
@@ -79,6 +86,7 @@ PAGE = """<!doctype html>
             <label class="check"><input id="linkAxial" type="checkbox"> Connect axial lines with theta arcs</label>
             <label>Max link length (mm)<input name="axial_link_mm" type="number" min="0.01" max="20" step="any" value="3" required disabled></label>
           </div>
+          <p>On layers with both path types, choose which goes first after the cuffs. Theta paths include the spiral and rings. Automatic can interleave path types.</p>
           <p>Links extrude at grid flow along the same axial station, including across 360°. Longer gaps and different stations keep separate strokes. Use optimized order to favor nearby lines.</p>
           <p>Spiral cuffs keep the artwork and wind each end band in one pass. Use bands at least two beads wide with zero overtravel. Each rim varies by up to one turn of pitch.</p>
           <label class="check"><input id="vase" type="checkbox"> Replace artwork and cuffs with one helical wall</label>
@@ -207,7 +215,7 @@ function updateMode() {
   fields.namedItem("axial_link_mm").disabled = vase || !el("linkAxial").checked;
   for (const key of ["layers", "spiral_cuffs", "cuff_width_mm", "cuff_anchor_distance_mm",
                      "anchor_overtravel_deg", "alternate_path_orientation", "lock_cuff_seams",
-                     "cuff_flow_ratio", "first_layer_cuff_flow_ratio"]) {
+                     "cuff_flow_ratio", "first_layer_cuff_flow_ratio", "grid_path_order"]) {
     fields.namedItem(key).disabled = vase;
   }
 }
@@ -217,7 +225,7 @@ updateMode();
 
 // Keep all values, including temporarily disabled controls and blank overrides.
 const settingFields = new Map(
-  [...document.querySelectorAll('#compile input[type="number"], #compile input[type="checkbox"], #portable input[type="number"]')]
+  [...document.querySelectorAll('#compile input[type="number"], #compile input[type="checkbox"], #compile select, #portable input[type="number"]')]
     .map(input => [input.name || input.id, input]));
 const settingsSchema = "cyl-probe-settings-v1";
 function settingsText() {
@@ -225,6 +233,7 @@ function settingsText() {
   for (const [key, input] of settingFields) {
     if (input.validity.badInput) throw new Error("Invalid number in " + key);
     settings[key] = input.type === "checkbox" ? input.checked :
+      input.type === "select-one" ? input.value :
       input.value === "" ? null : input.valueAsNumber;
   }
   validateSettings(settings);
@@ -238,10 +247,14 @@ function validateSettings(settings) {
     if (!settingFields.has(key)) throw new Error("Unknown setting " + key);
   }
   for (const [key, input] of settingFields) {
+    if (key === "grid_path_order" && !Object.hasOwn(settings, key)) continue;
     if (!Object.hasOwn(settings, key)) throw new Error("Missing setting " + key);
     const value = settings[key];
     if (input.type === "checkbox") {
       if (typeof value !== "boolean") throw new Error("Expected a switch for " + key);
+    } else if (input.type === "select-one") {
+      if (![...input.options].some(option => option.value === value))
+        throw new Error("Invalid value for " + key);
     } else if (value !== null) {
       if (!Number.isFinite(value) || (input.min && value < Number(input.min)) ||
           (input.max && value > Number(input.max)) ||
@@ -260,6 +273,7 @@ function applySettings(text) {
   for (const [key, input] of settingFields) {
     const value = preset.settings[key];
     if (input.type === "checkbox") input.checked = value;
+    else if (key === "grid_path_order") input.value = value ?? "auto";
     else input.value = value ?? "";
   }
   updateMode();
@@ -372,7 +386,8 @@ request("/api/profile").then(showProfile).catch(err => { el("profile").textConte
 function jobOptions() {
   const options = {};
   for (const [key, value] of new FormData(el("compile"))) {
-    if (value !== "") options[key] = value === "on" ? true : Number(value);
+    if (value !== "") options[key] = key === "grid_path_order" ? value :
+      value === "on" ? true : Number(value);
   }
   return options;
 }

@@ -34,6 +34,13 @@ Choose a mode before building the preview.
 | Reduce cuff starts | Enable **Spiral cuffs** and use zero overtravel | Each band becomes a continuous helix. Travel between bands and disconnected artwork remains. |
 | Try a sleeve or short release sample | Check **Replace artwork and cuffs with one helical wall** and enter axial pitch | The file supplies the frustum dimensions. One continuous radial layer replaces all artwork and cuff paths. |
 
+**Grid path order** controls the order of axial and theta artwork on each
+layer. Choose **Axial lines first** or **Theta paths first** to finish
+one group before starting the other. Imported spirals and rings count as
+theta artwork. **Automatic** lets stroke optimization interleave both
+types, or follows file order with optimization off. Cuffs precede the
+body, and stroke optimization can still run within each group.
+
 **Cuff width** overrides both end bands. Spiral cuffs require at least two
 bead widths. Their nominal pitch is the rounded bead area divided by bead
 height. The slicer rounds the turn count up to span the band with whole

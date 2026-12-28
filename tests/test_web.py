@@ -66,9 +66,12 @@ def test_print_options_expose_rotary_travel_anchor_and_z_controls():
     cuff_job = job_from_dict(cuff_doc)
     _,_,default_process = print_options(cuff_job,limits,{})
     assert default_process.cuff_anchor_distance == pytest.approx(cuff_job.width)
+    assert default_process.grid_path_order == "auto"
     _,_,custom_process = print_options(
         cuff_job,limits,{"cuff_anchor_distance_mm":1.25})
     assert custom_process.cuff_anchor_distance == 1.25
+    with pytest.raises(ValueError,match="Invalid grid path order"):
+        print_options(job,limits,{"grid_path_order":"spiral"})
 
 
 def test_rotary_acceleration_is_bounded_and_carried_into_print_start():
@@ -256,9 +259,10 @@ def test_reusable_export_before_scan_and_after_rescan(tmp_path):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
+            options = dict(layers=2,release_gap_mm=.02,grid_path_order="theta_first")
             def post(action,hotend=210):
                 headers = {"Origin":base, "X-Job-Name":"art.cylpath.json",
-                           "X-Print-Options":json.dumps(dict(layers=2,release_gap_mm=.02)),
+                           "X-Print-Options":json.dumps(options),
                            "X-Print-Targets":json.dumps(dict(hotend=hotend,bed=0,junction=4))}
                 with urlopen(Request(base+"/api/"+action,data=source,headers=headers)) as r:
                     return r.read()
@@ -288,7 +292,7 @@ def test_reusable_export_before_scan_and_after_rescan(tmp_path):
             path = tmp_path/"test.gcode"
             path.write_bytes(output)
             recipe,_ = decode_job(path,output.splitlines()[0].split(b"=")[1].decode())
-            assert recipe["options"] == dict(layers=2,release_gap_mm=.02)
+            assert recipe["options"] == options
             assert recipe["targets"]["junction"] == 4
         finally:
             server.shutdown()

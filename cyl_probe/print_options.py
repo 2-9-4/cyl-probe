@@ -75,6 +75,7 @@ def print_options(job, limits, options, *, default_a_speed=None, default_a_accel
         first_layer_fan=first_fan,
         fan=value("fan",0,100,0. if first_fan is not None else None),
         optimize_order=flag("optimize_order"),
+        grid_path_order=options.get("grid_path_order","auto"),
         alternate_path_orientation=flag("alternate_path_orientation"),
         no_hop_under_mm=value("no_hop_under_mm",0,100,8.),
         travel_margin=value("travel_margin",0,10),

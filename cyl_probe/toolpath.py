@@ -149,6 +149,13 @@ class Limits:
     initial_a: float
 
 
+GRID_PATH_GROUPS = {
+    "auto": ("all",),
+    "axial_first": ("axial", "theta"),
+    "theta_first": ("theta", "axial"),
+}
+
+
 @dataclass(frozen=True)
 class Process:
     flow: float = 1.
@@ -178,6 +185,11 @@ class Process:
     axial_link_mm: float = 0.
     lock_cuff_seams: bool = False
     purge_cuff: bool = False
+    grid_path_order: str = "auto"
+
+    def __post_init__(self):
+        if not isinstance(self.grid_path_order,str) or self.grid_path_order not in GRID_PATH_GROUPS:
+            raise ValueError("Invalid grid path order")
 
 
 def limits_from_dict(doc, *, scanner_clearance=None):
@@ -416,6 +428,7 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
             "first_layer_fan_percent": process.first_layer_fan,
             "fan_percent": process.fan,
             "optimize_order": process.optimize_order,
+            "grid_path_order": process.grid_path_order,
             "alternate_path_orientation": process.alternate_path_orientation,
             "no_hop_under_mm": process.no_hop_under_mm,
             "travel_margin_mm": process.travel_margin,
@@ -981,14 +994,14 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             previous_material_end = None
         anchor_paths = large_band + make_anchor_band(
             job.end - job.anchor_ring_width, job.end, layer, overtravel)
-        body_paths = []
+        groups = {kind: [] for kind in GRID_PATH_GROUPS[process.grid_path_order]}
         axial_paths = set()
         cuff_guard = min(job.width*.5,job.anchor_ring_width*.5)
         for path in layer_paths:
             kind = classify_path(path)
             overlap = cuff_anchor_distance if kind == "axial" else -cuff_guard
             pieces = clip_path_to_cuff_edges(path,overlap)
-            body_paths.extend(pieces)
+            groups["all" if "all" in groups else kind].extend(pieces)
             if link_limit and kind=="axial":
                 axial_paths.update(pieces)
 
@@ -996,19 +1009,18 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         # layer. Order the remaining strokes from the actual cuff endpoint.
         for path in anchor_paths:
             emit_path(path,True,layer,nozzle_h,bead_h)
-        if not body_paths and not anchor_paths:
+        if not any(groups.values()) and not anchor_paths:
             raise ValueError(f"layer {layer} has no printable paths after clipping")
-        if process.optimize_order and body_paths and process.vase_pitch is None:
-            ordered = order_paths(body_paths,crown,nozzle_h,prev,limits,sweep,
-                                  process.travel_margin,a_travel_speed)
-        else:
-            ordered = body_paths
-        for path in ordered:
-            axial = bool(axial_paths) and (path in axial_paths or path[::-1] in axial_paths)
-            emit_path(path,False,layer,nozzle_h,bead_h,axial)
-        if pending_axial:
-            emit_segments(pending_axial,layer,True)
-            pending_axial.clear()
+        for paths in groups.values():
+            if process.optimize_order and paths and process.vase_pitch is None:
+                paths = order_paths(paths,crown,nozzle_h,prev,limits,sweep,
+                                    process.travel_margin,a_travel_speed)
+            for path in paths:
+                axial = bool(axial_paths) and (path in axial_paths or path[::-1] in axial_paths)
+                emit_path(path,False,layer,nozzle_h,bead_h,axial)
+            if pending_axial:
+                emit_segments(pending_axial,layer,True)
+                pending_axial.clear()
     v = prev.copy(); v[2] = limits.safe_z
     if limits.retract:
         emit(prev,-limits.retract,60*limits.retract_speed,job.layers,"retract")

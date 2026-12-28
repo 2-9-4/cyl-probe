@@ -1,6 +1,7 @@
 import base64
 import json
 import math
+from itertools import groupby
 from pathlib import Path
 import numpy as np
 import pytest
@@ -834,6 +835,37 @@ def test_axial_links_follow_short_unwrapped_arcs_without_retraction(direction,op
     assert summary["angular"]["longest_link_mm"] <= 3
     output = executable_gcode(text,m,210,0)
     assert output.count("CYL_G1 ")==6 and "G92" not in output
+
+
+@pytest.mark.parametrize("order,optimize,expected",[
+    ("auto",False,["cuff","axial","theta","axial"]),
+    ("axial_first",False,["cuff","axial","theta"]),
+    ("axial_first",True,["cuff","axial","theta"]),
+    ("theta_first",False,["cuff","theta","axial"]),
+    ("theta_first",True,["cuff","theta","axial"]),
+])
+def test_full_grid_path_order_on_each_layer(order,optimize,expected):
+    doc = document([[[15,0],[215,0]],[[35,0],[195,720]],[[15,1],[215,1]]],2)
+    doc["print"].update(first_layer="both",other_layers="both",anchor_ring_width_mm=2.)
+    model = concentric()
+    process = Process(grid_path_order=order,optimize_order=optimize,axial_link_mm=3.,
+                      uniform_speed=True)
+    text = compile_job(job_from_dict(doc),model,limits_from_dict(example_limits()),process=process)
+    records = parse_gcode(text,model)
+    for layer in (1,2):
+        kinds = []
+        for prev,move in zip(records,records[1:]):
+            if move.layer != layer or move.kind != "print":
+                continue
+            if move.role == "cuff":
+                kinds.append("cuff")
+            elif move.role == "link" or move.axes[3] == prev.axes[3]:
+                kinds.append("axial")
+            else:
+                assert move.axes[0] != prev.axes[0]  # The theta path is a spiral.
+                kinds.append("theta")
+        assert [kind for kind,_ in groupby(kinds)] == expected
+        assert sum(r.layer == layer and r.role == "link" for r in records) == (order != "auto")
 
 
 def test_links_exclude_different_stations_cuffs_theta_and_layer_transitions():
