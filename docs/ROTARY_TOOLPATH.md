@@ -44,11 +44,19 @@ body, and stroke optimization can still run within each group.
 **Cuff width** overrides both end bands. Spiral cuffs require at least two
 bead widths. Their nominal pitch is the rounded bead area divided by bead
 height. The slicer rounds the turn count up to span the band with whole
-turns. Each centerline ends half a bead width from the band limits. Expect
-a helical edge varying by up to one pitch. Check the gap or overlap with
-the artwork at both cuffs, especially with a small anchoring distance.
-Clipping can leave several disconnected pieces of an imported spiral.
-The slicer preserves them without extruding across gaps.
+turns. Both cuffs start half a bead width from their outer rim and wind
+toward the artwork. Each start has a short diagonal jog that meets the
+second turn. Expect a helical edge varying by up to one pitch.
+
+**Theta spiral remnants** handles the pieces left after clipping each
+imported theta spiral at the cuffs. **Keep only the main spiral** is the
+default and keeps the piece with the greatest surface length. **Keep all
+pieces and anchor into cuffs** adds a short diagonal extension to each
+cuff-side endpoint, including those on the main spiral. The extensions
+use **Cuff anchoring distance** plus half a bead width of penetration,
+capped at the outer cuff centerline. A distance of zero keeps the clipped
+pieces without extensions. The preview shows the added overlap, which
+can build up material where the extensions meet the cuff.
 
 **Connect axial lines with theta arcs** defaults off. Start with **Max link
 length** at 3 mm and inspect the added material in the preview. The limit
@@ -325,9 +333,10 @@ two bands must not overlap each other. Axial strokes are clipped at these
 bands. **Cuff anchoring distance** sets the maximum distance an axial stroke
 can enter each band, measured inward from the band's inner edge. The web
 setting defaults to one bead width when cuffs are present and must not exceed
-the ring-band width. Other source paths, including theta loops, stop half a
-bead width before the inner cuff edges; theta loops fully inside a cuff are
-removed. First-layer theta paths, including anchor rings, make one full turn
+the ring-band width. Other source paths are clipped half a bead width
+before the inner cuff edges, then theta spiral extensions are added in
+anchor mode. Theta loops fully inside a cuff are removed. First-layer
+theta rings, including anchor rings, make one full turn
 by default. The overtravel field adds deliberate first-layer overlap.
 Successive cuff passes and layers stagger their start angles where the A
 window allows it. The calibrated crown and rotary envelope can require more

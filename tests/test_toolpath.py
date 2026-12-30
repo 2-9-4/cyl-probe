@@ -715,11 +715,16 @@ def test_single_helical_wall_replaces_multilayer_artwork(direction):
     assert output.count("CYL_G1 ") == len(print_ids)
 
 
-def test_spiral_cuffs_are_two_runs_before_artwork_without_purge():
-    model = concentric()
+@pytest.mark.parametrize("direction",[1,-1])
+def test_spiral_cuffs_are_two_outside_in_runs_with_start_jogs(direction):
+    forward = concentric()
+    model = Model(forward.x,forward.p,direction)
     doc = document([[[15,30],[215,30]]],layers=1)
     doc["print"]["anchor_ring_width_mm"] = 5.
-    limits = limits_from_dict(example_limits())
+    bounds = example_limits()
+    bounds["x"] = [-400,400]
+    bounds["a"] = [-4320,0]
+    limits = limits_from_dict(bounds)
     job = job_from_dict(doc)
     text = compile_job(job,model,limits,process=Process(spiral_cuffs=True,purge_cuff=False))
     records = parse_gcode(text,model)
@@ -730,14 +735,54 @@ def test_spiral_cuffs_are_two_runs_before_artwork_without_purge():
                 runs.append([prev.axes])
             runs[-1].append(r.axes)
     assert len(runs)==3
-    for run,bounds in zip(runs,[(15.22,19.78),(210.22,214.78)]):
-        assert sorted(Crown(model).material(run)[[0,-1],0]) == pytest.approx(bounds)
+    for run,ends in zip(runs,[(15.22,19.78),(214.78,210.22)]):
+        material = Crown(model).material(run)
+        assert material[[0,-1],0] == pytest.approx(ends)
         delta = np.diff(np.array(run)[:,3])
         assert abs(sum(delta)) == pytest.approx(12*360)
         assert np.all(delta*delta[0]>0)
+        rotary = np.array(run)[:,3]
+        phase = abs(rotary-rotary[0])
+        jog = math.degrees(job.width/(model.radius(ends[0]-COLLAR)+job.height/2))
+        assert np.min(abs(phase-jog)) < 1e-5
+        tip = np.interp(jog,phase,material[:,0])
+        assert tip == pytest.approx(np.interp(360+jog,phase,material[:,0]),abs=1e-5)
+        assert abs(tip-ends[0]) > abs(np.interp(2*jog,phase,material[:,0])-ends[0])
     assert sorted(Crown(model).material(runs[-1])[[0,-1],0]) == pytest.approx([19.56,210.44])
     with pytest.raises(ValueError,match="zero overtravel"):
         compile_job(job,model,limits,process=Process(spiral_cuffs=True,first_layer_anchor_overtravel=1))
+
+
+@pytest.mark.parametrize("mode,depth,expected",[
+    ("drop",None,[(20.22,209.78)]),
+    ("anchor",None,[(19.34,19.34),(19.34,210.66),(210.66,210.66)]),
+    ("anchor",0.,[(20.22,20.22),(20.22,209.78),(209.78,209.78)]),
+    ("anchor",5.,[(15.22,15.22),(15.22,214.78),(214.78,214.78)]),
+])
+def test_theta_spiral_cuff_clipping_and_endpoint_anchors(mode,depth,expected):
+    spiral = [[17,0],[20.8,3],[18,6],[28,10],[201,730],[213,735],[209.3,738],[213,742]]
+    doc = document([spiral,[[50,0],[50,360]]],layers=1)
+    doc["print"]["anchor_ring_width_mm"] = 5.
+    model = concentric()
+    job = job_from_dict(doc)
+    limits = limits_from_dict(example_limits())
+    text = compile_job(job,model,limits,process=Process(
+        spiral_cuffs=True,theta_spiral_orphans=mode,cuff_anchor_distance=depth))
+    metadata = json.loads(header_metadata(text)[1].split("=",1)[1])
+    assert metadata["process"]["theta_spiral_orphans"] == mode
+    runs = []
+    records = parse_gcode(text,model)
+    for prev,record in zip(records,records[1:]):
+        if record.role == "grid":
+            if prev.role != "grid":
+                runs.append([prev.axes])
+            runs[-1].append(record.axes)
+    assert len(runs) == len(expected)+1
+    for run,ends in zip(runs,expected+[(50,50)]):
+        path = Crown(model).material(run)
+        assert sorted(path[[0,-1],0]) == pytest.approx(ends)
+        if mode == "anchor" and depth != 0. and ends[0] != 50:
+            assert abs(run[1][3]-run[0][3]) > 0.
 
 
 def test_even_turns_preserve_eccentric_crown_and_bound_taper_rate():

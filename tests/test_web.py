@@ -67,11 +67,15 @@ def test_print_options_expose_rotary_travel_anchor_and_z_controls():
     _,_,default_process = print_options(cuff_job,limits,{})
     assert default_process.cuff_anchor_distance == pytest.approx(cuff_job.width)
     assert default_process.grid_path_order == "auto"
+    assert default_process.theta_spiral_orphans == "drop"
     _,_,custom_process = print_options(
-        cuff_job,limits,{"cuff_anchor_distance_mm":1.25})
+        cuff_job,limits,{"cuff_anchor_distance_mm":1.25,"theta_spiral_orphans":"anchor"})
     assert custom_process.cuff_anchor_distance == 1.25
+    assert custom_process.theta_spiral_orphans == "anchor"
     with pytest.raises(ValueError,match="Invalid grid path order"):
         print_options(job,limits,{"grid_path_order":"spiral"})
+    with pytest.raises(ValueError,match="Theta spiral remnants"):
+        print_options(job,limits,{"theta_spiral_orphans":True})
 
 
 def test_rotary_acceleration_is_bounded_and_carried_into_print_start():
@@ -262,7 +266,8 @@ def test_reusable_export_before_scan_and_after_rescan(tmp_path):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            options = dict(layers=2,release_gap_mm=.02,grid_path_order="theta_first")
+            options = dict(layers=2,release_gap_mm=.02,grid_path_order="theta_first",
+                           theta_spiral_orphans="anchor")
             def post(action,hotend=210):
                 headers = {"Origin":base, "X-Job-Name":"art.cylpath.json",
                            "X-Print-Options":json.dumps(options),

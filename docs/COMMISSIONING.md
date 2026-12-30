@@ -611,3 +611,17 @@ scan the scaled pose fit condition number was 41 with fixed dimensions.
 The earlier free-geometry fit had a condition number of 338. Station
 holdouts reuse the same physical scans and leave independent pose accuracy
 unverified.
+
+## Theta spiral clipping and cuff starts (2026-12-29)
+
+The slicer can discard clipped remnants or add short cuff extensions to
+every retained theta spiral piece. Both spiral cuffs now wind from the
+outer rim toward the artwork. An inward jog at each start meets the next
+turn and stays within the cuff band.
+
+All 179 tests passed, including the offline native planner and web tests.
+First-layer previews of the saved moiré A and B files each produced four
+deposition runs in **Keep only the main spiral** mode. The anchor mode
+preserved one extra piece in A and two in B. The offline previews used
+the archived diagnostic profile. Cuff adhesion and surface buildup
+still need a physical print check.

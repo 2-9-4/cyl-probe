@@ -186,10 +186,13 @@ class Process:
     lock_cuff_seams: bool = False
     purge_cuff: bool = False
     grid_path_order: str = "auto"
+    theta_spiral_orphans: str = "drop"
 
     def __post_init__(self):
         if not isinstance(self.grid_path_order,str) or self.grid_path_order not in GRID_PATH_GROUPS:
             raise ValueError("Invalid grid path order")
+        if self.theta_spiral_orphans not in ("drop", "anchor"):
+            raise ValueError("Theta spiral remnants must be set to drop or anchor")
 
 
 def limits_from_dict(doc, *, scanner_clearance=None):
@@ -429,6 +432,7 @@ def _slice_parameters(job, model, limits, process, radius_tolerance,
             "fan_percent": process.fan,
             "optimize_order": process.optimize_order,
             "grid_path_order": process.grid_path_order,
+            "theta_spiral_orphans": process.theta_spiral_orphans,
             "alternate_path_orientation": process.alternate_path_orientation,
             "no_hop_under_mm": process.no_hop_under_mm,
             "travel_margin_mm": process.travel_margin,
@@ -640,7 +644,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         return (math.ceil((window_min-low)/360.-1e-10),
                 math.floor((window_max-high)/360.+1e-10))
 
-    def bounded_orientation(path, cursor, axial):
+    def bounded_orientation(path, cursor, axial, mirror_winding=False):
         """Keep equivalent unwrapped paths inside the declared A window.
 
         A path can be shifted by whole revolutions without changing its
@@ -652,18 +656,24 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         reference = cursor[3] if cursor is not None else limits.initial_a
         angles = [float(crown.point(*point,nozzle_h)[3]) for point in path]
         low,high = min(angles),max(angles)
-        first,last = angles[0],angles[-1]
-        k_low,k_high = turn_bounds(low,high,a_min,a_max)
-        if k_low>k_high:
-            raise ValueError(
-                f"A endpoint path span {high-low:.3f}° cannot fit declared limits "
-                f"[{a_min:.3f}, {a_max:.3f}]")
-        # Prefer a compact coordinate range on a tie. A hard window around
-        # initial A would force physical winding and unwinding at spirals.
-        half_window = max(720.,(high-low)/2+360.)
-
+        alternate = path[::-1]
+        alternate_angles = angles[::-1]
+        if mirror_winding:
+            # A cuff can wind either way around the seam while preserving
+            # its outer-to-inner axial order and start jog.
+            seam = path[0][1]
+            alternate = tuple((s, 2*seam-theta) for s,theta in path)
+            alternate_angles = [float(crown.point(*point,nozzle_h)[3]) for point in alternate]
         candidates = []
-        for reverse,start_a in ((False,first),(True,last)):
+        fits = False
+        for alternate_index,(selected,selected_angles) in enumerate(
+                ((path,angles),(alternate,alternate_angles))):
+            path_low,path_high = min(selected_angles),max(selected_angles)
+            k_low,k_high = turn_bounds(path_low,path_high,a_min,a_max)
+            if k_low > k_high:
+                continue
+            fits = True
+            start_a = selected_angles[0]
             nearest = int(round((reference-start_a)/360.))
             turns = min(k_high,max(k_low,nearest))
             offset = 360.*turns
@@ -671,11 +681,12 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             rotation = abs(start-reference)
             if rotation > 360.+1e-6:
                 continue
-            outside_compact_range = max(abs(low+offset-limits.initial_a),
-                                        abs(high+offset-limits.initial_a)) > half_window
+            # Prefer a compact coordinate range on a tie.
+            half_window = max(720.,(path_high-path_low)/2+360.)
+            outside_compact_range = max(abs(path_low+offset-limits.initial_a),
+                                        abs(path_high+offset-limits.initial_a)) > half_window
             # Compare repositioning costs before preferring a compact range
             # and then the input direction.
-            selected = tuple(reversed(path)) if reverse else path
             # Score the same *unwrapped* endpoint we will actually emit.
             # The prior path may have ended many turns from source theta.
             s,phi = selected[0]
@@ -705,16 +716,20 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
                          +(abs(clearance-cursor[2])+abs(clearance-target[2]))/limits.z_speed)
             else:
                 score = rotation
-            candidates.append((not link,score,outside_compact_range,reverse,turns))
+            candidates.append((not link,score,outside_compact_range,alternate_index,turns))
+        if not fits:
+            raise ValueError(
+                f"A endpoint path span {high-low:.3f}° cannot fit declared limits "
+                f"[{a_min:.3f}, {a_max:.3f}]")
         if not candidates:
             raise ValueError(
                 "A travel to the next path would exceed one revolution within the "
                 "declared limits. The path needs a different A starting coordinate or range.")
-        disconnected,_,_,reverse,turns = min(candidates)
-        selected = tuple(reversed(path)) if reverse else path
+        disconnected,_,_,alternate_index,turns = min(candidates)
+        selected = alternate if alternate_index else path
         return selected,model.axial_direction*360.*turns,not disconnected
 
-    def make_anchor_band(start, end, layer, overtravel):
+    def make_anchor_band(start, end, layer, overtravel, *, narrow_end=False):
         if job.anchor_ring_width <= 0:
             return ()
         lo, hi = start, end
@@ -727,7 +742,13 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             pitch = job.width-height*(1.-math.pi/4.)
             turns = math.ceil((last-first)/pitch)
             seam = layer_shift*math.degrees(job.width/model.radius((lo+hi)/2-COLLAR))
-            return [((first,seam),(last,seam+360.*turns))]
+            outer,inner = (last,first) if narrow_end else (first,last)
+            step = (inner-outer)/turns
+            jog_angle = math.degrees(job.width/(model.radius(outer-COLLAR)+bead_h))
+            advance = step*jog_angle/360.
+            # The jog tip meets the second turn at the same material angle.
+            return [((outer,seam), (outer+step+advance,seam+jog_angle),
+                     (outer+2*advance,seam+2*jog_angle), (inner,seam+360.*turns))]
         spacing = job.width * .8
         count = max(1, math.ceil(max(0.0, last-first) / spacing) + 1)
         stations = ([.5 * (first+last)] if count == 1 else
@@ -803,6 +824,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             return (path,)
         low = job.start + job.anchor_ring_width - overlap
         high = job.end - job.anchor_ring_width + overlap
+        if low > high:
+            return ()
         pieces = []
         current = []
 
@@ -843,6 +866,27 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
         finish()
         return tuple(pieces)
 
+    def anchor_theta_spiral(piece, guard):
+        """Extend each cuff-side endpoint diagonally into its own band."""
+        depth = min(cuff_anchor_distance+guard,job.anchor_ring_width-guard)
+        low = job.start+job.anchor_ring_width+guard
+        high = job.end-job.anchor_ring_width-guard
+
+        def extension(endpoint, neighbor, opposite):
+            s,theta = endpoint
+            if math.isclose(s,low,rel_tol=0.,abs_tol=1e-8):
+                target = low-guard-depth
+            elif math.isclose(s,high,rel_tol=0.,abs_tol=1e-8):
+                target = high+guard+depth
+            else:
+                return ()
+            angle = math.degrees(job.width/(model.radius(s-COLLAR)+bead_h))
+            direction = theta-neighbor[1] or theta-opposite[1]
+            return ((target,theta+math.copysign(angle,direction)),)
+
+        return (extension(piece[0],piece[1],piece[-1])+piece
+                +extension(piece[-1],piece[-2],piece[0]))
+
     def emit_segments(moves, layer, uniform):
         if uniform:
             if not isinstance(moves,list):
@@ -868,7 +912,8 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             is_overtravel = False
         path = merge_collinear_points(path)
         cursor = pending_axial[-1][0] if pending_axial else prev
-        path,shift,link = bounded_orientation(path,cursor,axial)
+        path,shift,link = bounded_orientation(
+            path,cursor,axial,mirror_winding=is_anchor and process.spiral_cuffs and not purge)
         if not link and pending_axial:
             emit_segments(pending_axial,layer,True)
             pending_axial.clear()
@@ -993,7 +1038,7 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             # Force full clearance even for a nearby first artwork stroke.
             previous_material_end = None
         anchor_paths = large_band + make_anchor_band(
-            job.end - job.anchor_ring_width, job.end, layer, overtravel)
+            job.end - job.anchor_ring_width, job.end, layer, overtravel,narrow_end=True)
         groups = {kind: [] for kind in GRID_PATH_GROUPS[process.grid_path_order]}
         axial_paths = set()
         cuff_guard = min(job.width*.5,job.anchor_ring_width*.5)
@@ -1001,6 +1046,17 @@ def compile_job(job, model, limits, radius_tolerance=1.0, *, process=Process(),
             kind = classify_path(path)
             overlap = cuff_anchor_distance if kind == "axial" else -cuff_guard
             pieces = clip_path_to_cuff_edges(path,overlap)
+            if kind == "theta" and job.anchor_ring_width and pieces:
+                stations,angles = zip(*path)
+                spiral = (max(stations)-min(stations) > cuff_guard
+                          and (max(angles)-min(angles) > 360.+1e-6
+                               or abs(stations[-1]-stations[0]) > cuff_guard))
+                if spiral and process.theta_spiral_orphans == "drop" and len(pieces) > 1:
+                    main = max(pieces,key=lambda piece: sum(
+                        surface_length(model,p,q,bead_h) for p,q in zip(piece,piece[1:])))
+                    pieces = (main,)
+                elif spiral and process.theta_spiral_orphans == "anchor" and cuff_anchor_distance:
+                    pieces = tuple(anchor_theta_spiral(piece,cuff_guard) for piece in pieces)
             groups["all" if "all" in groups else kind].extend(pieces)
             if link_limit and kind=="axial":
                 axial_paths.update(pieces)

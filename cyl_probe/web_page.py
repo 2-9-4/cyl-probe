@@ -81,6 +81,12 @@ PAGE = """<!doctype html>
             </label>
             <label class="check"><input name="uniform_speed" type="checkbox" checked> Hold one surface speed per stroke</label>
             <label class="check"><input name="spiral_cuffs" type="checkbox"> Spiral cuffs</label>
+            <label>Theta spiral remnants
+              <select name="theta_spiral_orphans">
+                <option value="drop">Keep only the main spiral</option>
+                <option value="anchor">Keep all pieces and anchor into cuffs</option>
+              </select>
+            </label>
             <label class="check"><input name="lock_cuff_seams" type="checkbox"> Repeat cuff seam angles across layers</label>
             <label>Cuff width (mm)<input name="cuff_width_mm" type="number" min="0" max="115" step="any" placeholder="From file"></label>
             <label class="check"><input id="linkAxial" type="checkbox"> Connect axial lines with theta arcs</label>
@@ -88,7 +94,7 @@ PAGE = """<!doctype html>
           </div>
           <p>On layers with both path types, choose which goes first after the cuffs. Theta paths include the spiral and rings. Automatic can interleave path types.</p>
           <p>Links extrude at grid flow along the same axial station, including across 360°. Longer gaps and different stations keep separate strokes. Use optimized order to favor nearby lines.</p>
-          <p>Spiral cuffs keep the artwork and wind each end band in one pass. Use bands at least two beads wide with zero overtravel. Each rim varies by up to one turn of pitch.</p>
+          <p>Spiral cuffs wind from each outer rim toward the artwork. Use bands at least two beads wide with zero overtravel. Each rim varies by up to one turn of pitch.</p>
           <label class="check"><input id="vase" type="checkbox"> Replace artwork and cuffs with one helical wall</label>
           <div id="vasePanel" hidden>
             <p id="vaseNote">Uses only the file’s axial extent and surface dimensions, with one radial layer. Pitch wider than the bead leaves openings. Check the full A range and end clearance.</p>
@@ -215,7 +221,8 @@ function updateMode() {
   fields.namedItem("axial_link_mm").disabled = vase || !el("linkAxial").checked;
   for (const key of ["layers", "spiral_cuffs", "cuff_width_mm", "cuff_anchor_distance_mm",
                      "anchor_overtravel_deg", "alternate_path_orientation", "lock_cuff_seams",
-                     "cuff_flow_ratio", "first_layer_cuff_flow_ratio", "grid_path_order"]) {
+                     "cuff_flow_ratio", "first_layer_cuff_flow_ratio", "grid_path_order",
+                     "theta_spiral_orphans"]) {
     fields.namedItem(key).disabled = vase;
   }
 }
@@ -228,6 +235,7 @@ const settingFields = new Map(
   [...document.querySelectorAll('#compile input[type="number"], #compile input[type="checkbox"], #compile select, #portable input[type="number"]')]
     .map(input => [input.name || input.id, input]));
 const settingsSchema = "cyl-probe-settings-v1";
+const presetDefaults = {grid_path_order: "auto", theta_spiral_orphans: "drop"};
 function settingsText() {
   const settings = {};
   for (const [key, input] of settingFields) {
@@ -247,7 +255,7 @@ function validateSettings(settings) {
     if (!settingFields.has(key)) throw new Error("Unknown setting " + key);
   }
   for (const [key, input] of settingFields) {
-    if (key === "grid_path_order" && !Object.hasOwn(settings, key)) continue;
+    if (Object.hasOwn(presetDefaults, key) && !Object.hasOwn(settings, key)) continue;
     if (!Object.hasOwn(settings, key)) throw new Error("Missing setting " + key);
     const value = settings[key];
     if (input.type === "checkbox") {
@@ -273,8 +281,7 @@ function applySettings(text) {
   for (const [key, input] of settingFields) {
     const value = preset.settings[key];
     if (input.type === "checkbox") input.checked = value;
-    else if (key === "grid_path_order") input.value = value ?? "auto";
-    else input.value = value ?? "";
+    else input.value = value ?? presetDefaults[key] ?? "";
   }
   updateMode();
   el("settingsJson").value = text;
@@ -384,9 +391,10 @@ async function request(url, options) {
 request("/api/profile").then(showProfile).catch(err => { el("profile").textContent = err.message; });
 
 function jobOptions() {
+  const fields = el("compile").elements;
   const options = {};
   for (const [key, value] of new FormData(el("compile"))) {
-    if (value !== "") options[key] = key === "grid_path_order" ? value :
+    if (value !== "") options[key] = fields.namedItem(key).type === "select-one" ? value :
       value === "on" ? true : Number(value);
   }
   return options;
