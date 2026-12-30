@@ -445,7 +445,8 @@ class CylProbeScan:
 
     def get_status(self,eventtime):
         completed = ({"rows":self.rows,"seed":self.center,
-                      "axial_direction":self.axial_direction}
+                      "axial_direction":self.axial_direction,
+                      "radius_mm":self.radius,"taper_deg":self.taper_angle}
                      if self.points and self.index == len(self.points) else None)
         return dict(self.settings,armed=self.armed,
                     cold_probe_active=self.cold_probe_active,
@@ -1087,7 +1088,8 @@ class CylProbeScan:
                 raise ValueError("AXIAL_DIRECTION must be -1 or 1")
         except (OSError,ValueError,csv.Error) as error:
             raise gcmd.error("CYL_SCAN_LOAD failed: "+str(error))
-        self.loaded_scan = {"rows":rows,"seed":seed,"axial_direction":direction,"path":path}
+        self.loaded_scan = {"rows":rows,"seed":seed,"axial_direction":direction,"path":path,
+                            "radius_mm":self.radius,"taper_deg":self.taper_angle}
         gcmd.respond_info("CYL_SCAN_LOAD loaded %d rows from %s; recorded angles used for diagnostics"
                           %(len(rows),path))
 
@@ -1115,6 +1117,9 @@ class CylProbeScan:
                            for axis,value in zip("XYZ",seed_default)],dtype=float)
             max_rms=gcmd.get_float("MAX_RMS",.10)
             max_error=gcmd.get_float("MAX_ERROR",.30)
+            geometry = dict(radius_mm=self.radius,taper_deg=self.taper_angle)
+            if loaded:
+                geometry = {key:loaded[key] for key in geometry}
             points=np.asarray(rows,dtype=float)
             report_direction=loaded["axial_direction"] if loaded else self.axial_direction
             if report_direction == -1:
@@ -1131,7 +1136,7 @@ class CylProbeScan:
                 held_out=np.isin(np.abs(points[:,3]),INTERMEDIATE_ANGLES)
                 if not held_out.any():
                     raise ValueError("No intermediate-angle samples to validate")
-                model,report=fit(points[~held_out],seed,max_rms,max_error)
+                model,report=fit(points[~held_out],seed,max_rms,max_error,**geometry)
                 errors=model.residuals(points[held_out])
                 report["intermediate_angle_holdout"]={
                     "sample_count":int(held_out.sum()),
@@ -1140,7 +1145,7 @@ class CylProbeScan:
                     "max_abs_mm":float(np.max(np.abs(errors))),
                 }
             else:
-                _,report=fit(points,seed,max_rms,max_error)
+                _,report=fit(points,seed,max_rms,max_error,**geometry)
             if report_direction == -1:
                 for key in ("shaft_origin_mm","transition_center_a0_mm",
                             "shaft_direction","mandrel_direction_a0"):

@@ -119,6 +119,8 @@ def test_old_loaded_scanner_keeps_slicer_compatible_without_accel_override():
 
 def test_preview_and_upload_with_latest_scan(tmp_path, monkeypatch):
     moonraker = FakeMoonraker()
+    _, points = synthetic(radius_mm=60.4,taper_deg=5.)
+    moonraker.scan.update(rows=points.tolist(),radius_mm=60.4,taper_deg=5.)
     saved_path = tmp_path/"profile.json"
     profiles = Profiles(saved_path,moonraker)
     limits = limits_from_dict(read_object(EXAMPLES/"rotary-limits.synthetic.json"))
@@ -135,7 +137,8 @@ def test_preview_and_upload_with_latest_scan(tmp_path, monkeypatch):
                 result = json.load(response)
             assert result["profile"]["points"] == 252
             assert result["summary"]["timing"]["seconds"] > 0
-            assert saved_path.is_file()
+            saved_profile = read_object(saved_path)
+            assert (saved_profile["radius_mm"],saved_profile["taper_deg"]) == (60.4,5.)
             assert not moonraker.uploaded
             job_url = base+"/jobs/"+result["job"]
             with urlopen(job_url+"/preview") as response:

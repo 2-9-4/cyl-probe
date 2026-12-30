@@ -1,7 +1,7 @@
 """Bounded robust fit and explicit diagnostic gates."""
 import numpy as np
 from scipy.optimize import least_squares
-from .geometry import Model, NOMINAL_TAPER
+from .geometry import COLLAR, LENGTH, Model, NOMINAL_RADIUS, NOMINAL_TAPER_DEG
 
 
 def transverse_coverage(points, seed_center):
@@ -30,7 +30,9 @@ def transverse_coverage(points, seed_center):
     return coverage,min(per_a) if per_a else 0.
 
 
-def fit(points, seed_center, max_rms=0.10, max_error=0.30):
+def fit(points, seed_center, max_rms=0.10, max_error=0.30, *,
+        radius_mm=NOMINAL_RADIUS, taper_deg=NOMINAL_TAPER_DEG):
+    """Fit shaft and mandrel pose against a fixed collar and taper profile."""
     points = np.asarray(points, dtype=float)
     seed = np.asarray(seed_center, dtype=float)
     if points.ndim != 2 or points.shape[1] != 4 or len(points) < 44:
@@ -39,6 +41,11 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
         raise ValueError("invalid or nonfinite data")
     if max_rms <= 0 or max_error <= 0 or not np.isfinite([max_rms,max_error]).all():
         raise ValueError("invalid residual thresholds")
+    if not np.isfinite([radius_mm,taper_deg]).all() or not 0 <= taper_deg < 45:
+        raise ValueError("invalid fixed mandrel geometry")
+    taper_slope = np.tan(np.deg2rad(taper_deg))
+    if radius_mm <= (LENGTH-COLLAR)*taper_slope:
+        raise ValueError("fixed mandrel radius must be positive along the taper")
     angles = np.unique(np.round(points[:,3] % 360, 3))
     gaps = np.diff(np.r_[angles, angles[0]+360])
     if len(angles) < 4 or max(gaps) > 120:
@@ -50,17 +57,20 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
     x = float(np.min(points[:,0]))
     axial_span = float(np.ptp(points[:,0]))
     y,z = seed[1:]
-    p0 = np.array([y,z,0,0,0,0,0,0,0,60,NOMINAL_TAPER])
-    lo = p0 + np.array([-20,-20,-.15,-.15,-axial_span,-8,-8,-.08,-.08,-10,-.06])
-    hi = p0 + np.array([20,20,.15,.15,axial_span,8,8,.08,.08,10,.06])
+    p0 = np.array([y,z,0,0,0,0,0,0,0])
+    bounds = np.array([20,20,.15,.15,axial_span,8,8,.08,.08])
+    lo, hi = p0-bounds, p0+bounds
     # Initialize near the large end even when the seed is far away.
     p0[4] = np.clip(seed[0]-x,2.,15.)
-    scales = np.array([1,1,.01,.01,1,1,1,.01,.01,1,.01])
+    scales = np.array([1,1,.01,.01,1,1,1,.01,.01])
+    def make_model(pose):
+        return Model(x, np.r_[pose, radius_mm, taper_slope])
+
     def residual(p):
-        return Model(x,p).residuals(points)
+        return make_model(p).residuals(points)
     result = least_squares(residual,p0,bounds=(lo,hi),x_scale=scales,
                            loss="soft_l1",f_scale=.05,max_nfev=2000)
-    model = Model(x,result.x)
+    model = make_model(result.x)
     errors = model.residuals(points)
     t,_ = model.coordinates(points)
     singular = np.linalg.svd(result.jac*scales,compute_uv=False)
@@ -85,25 +95,36 @@ def fit(points, seed_center, max_rms=0.10, max_error=0.30):
     params[:2] = origin[1:]
     params[4] = 0.
     model = Model(float(origin[0]),params)
-    report = dict(schema_version=1, status="rejected" if reasons else "diagnostic_only",
+    report = dict(schema_version=1, fit_mode="fixed_geometry",
+                  status="rejected" if reasons else "diagnostic_only",
                   reasons=reasons, sample_count=len(points), rms_mm=rms,
                   max_abs_mm=maximum, rank=rank, condition=condition,
                   transverse_azimuth_coverage_deg=azimuth_coverage,
                   minimum_per_angle_span_deg=per_angle_span,
                   collar_samples=int(np.sum(t<0)), taper_samples=int(np.sum(t>=0)),
                   **model.describe())
+    report["taper_deg"] = float(taper_deg)
     return model, report
 
 
-def fit_machine(points, seed_center, axial_direction, max_rms=.10, max_error=.30):
+def fit_machine(points, seed_center, axial_direction, max_rms=.10, max_error=.30, *,
+                radius_mm=NOMINAL_RADIUS, taper_deg=NOMINAL_TAPER_DEG):
     """Fit physical XYZA and return a compiler-compatible canonical profile."""
     if axial_direction not in (-1,1):
         raise ValueError("axial_direction must be -1 or 1")
     canonical = np.asarray(points,dtype=float) * [axial_direction,1,1,axial_direction]
     seed = np.asarray(seed_center,dtype=float) * [axial_direction,1,1]
-    _,profile = fit(canonical,seed,max_rms,max_error)
+    _,profile = fit(canonical,seed,max_rms,max_error,
+                    radius_mm=radius_mm,taper_deg=taper_deg)
     profile["axial_direction"] = axial_direction
     return profile
+
+
+def fit_completed_scan(scan):
+    """Use the scanner's geometry snapshot, with defaults for older snapshots."""
+    return fit_machine(scan["rows"], scan["seed"], scan["axial_direction"],
+                       radius_mm=scan.get("radius_mm", NOMINAL_RADIUS),
+                       taper_deg=scan.get("taper_deg", NOMINAL_TAPER_DEG))
 
 
 def validate_machine_profile(model, points, max_rms=.05, max_error=.15):

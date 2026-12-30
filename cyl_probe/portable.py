@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-from .calibration import fit_machine
+from .calibration import fit_completed_scan
 from .klipper_audit import audit_gcode
 from .print_export import executable_gcode
 from .print_options import print_options, print_targets
@@ -61,7 +61,7 @@ def job_parameters(recipe, limits, settings):
 
 def prepare(recipe, scan, limits, settings, tree, *, scan_first=False):
     """Recompute placement, travel, subdivision, L/E/F and native checks together."""
-    profile = fit_machine(scan["rows"], scan["seed"], scan["axial_direction"])
+    profile = fit_completed_scan(scan)
     if profile["reasons"]:
         raise ValueError("Rejected rotary fit: " + ", ".join(profile["reasons"]))
     model = model_from_profile(profile)

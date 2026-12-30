@@ -592,3 +592,22 @@ latest 96-point scan (0.0334 mm fit RMS) passed the native planner with
 64,216 deposition moves. The initial clearance move ended 2 mm into the
 constant-radius region before heater waits. The purge is followed by a
 full lift. Physical adhesion, removal and clearance remain unverified.
+
+## Fixed-geometry pose calibration (2026-12-29)
+
+Replayed the latest 96-point scan from console history and matched its
+previous free-geometry fit to the saved preview profile. Replayed that scan
+and the archived 180- and 252-point scans with the configured 60.4 mm collar
+radius and 5° taper held fixed. All three passed the fit gates with rank 9.
+
+| Scan | Free-geometry RMS (mm) | Fixed-geometry RMS (mm) | Free-geometry holdout RMS (mm) | Fixed-geometry holdout RMS (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| 96 | 0.0460 | 0.0465 | 0.0607 | 0.0601 |
+| 180 | 0.0429 | 0.0430 | 0.0577 | 0.0573 |
+| 252 | 0.0513 | 0.0515 | 0.0470 | 0.0470 |
+
+Each holdout omits one interior taper station at a time. On the 96-point
+scan the scaled pose fit condition number was 41 with fixed dimensions.
+The earlier free-geometry fit had a condition number of 338. Station
+holdouts reuse the same physical scans and leave independent pose accuracy
+unverified.

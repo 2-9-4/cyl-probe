@@ -6,6 +6,7 @@ import sys
 import numpy as np
 from .calibration import fit_machine
 from .fixtures import plan, synthetic
+from .geometry import NOMINAL_RADIUS, NOMINAL_TAPER_DEG
 
 HEADER = ["x","y","z","a"]
 
@@ -34,6 +35,10 @@ def main():
             q.add_argument("csv")
             q.add_argument("--max-rms",type=float,default=.10)
             q.add_argument("--max-error",type=float,default=.30)
+            q.add_argument("--radius-mm",type=float,default=NOMINAL_RADIUS,
+                           help="fixed collar radius in mm (default: %(default)s)")
+            q.add_argument("--taper-deg",type=float,default=NOMINAL_TAPER_DEG,
+                           help="fixed taper half-angle in degrees (default: %(default)s)")
             q.add_argument("--axial-direction",type=int,choices=(-1,1),default=1,
                            help="machine X direction from the collar to the narrow end")
         q.add_argument("--seed-center",type=float,nargs=3,
@@ -151,7 +156,8 @@ def main():
             print("Nominal dry plan only; NOT safe motion coordinates.")
         else:
             report = fit_machine(read_csv(args.csv),args.seed_center,args.axial_direction,
-                                 args.max_rms,args.max_error)
+                                 args.max_rms,args.max_error,
+                                 radius_mm=args.radius_mm,taper_deg=args.taper_deg)
             payload = json.dumps(report,indent=2,allow_nan=False)
             print(payload)
             if report["status"] == "rejected":

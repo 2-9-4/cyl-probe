@@ -5,7 +5,8 @@ import numpy as np
 COLLAR = 15.0
 LENGTH = 230.0
 NOMINAL_RADIUS = 60.0
-NOMINAL_TAPER = np.tan(np.deg2rad(5.0))
+NOMINAL_TAPER_DEG = 5.0
+NOMINAL_TAPER = np.tan(np.deg2rad(NOMINAL_TAPER_DEG))
 
 
 def unit(v):

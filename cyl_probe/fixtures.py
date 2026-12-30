@@ -1,6 +1,6 @@
 """Dry planning and reproducible synthetic point-contact fixture."""
 import numpy as np
-from .geometry import Model, NOMINAL_TAPER
+from .geometry import Model, NOMINAL_RADIUS, NOMINAL_TAPER, NOMINAL_TAPER_DEG
 
 STATIONS = (-12.5, -10., -5., 0., 5., 30., 75., 135., 200.)
 ANGLES = (0.,90.,180.,270.)
@@ -22,9 +22,11 @@ def plan(seed, fast_scan=False):
                 yield (x+t,y+dy,z+np.sqrt(r*r-dy*dy),a)
 
 
-def synthetic(seed_center=(115,150,75), seed=7, noise=.008, concentric=False):
+def synthetic(seed_center=(115,150,75), seed=7, noise=.008, concentric=False, *,
+              radius_mm=NOMINAL_RADIUS, taper_deg=NOMINAL_TAPER_DEG):
     x,y,z = seed_center
-    p = np.array([y+.7,z-.9,.014,-.009,1.3,.8,-.5,.004,-.006,60.22,np.tan(np.deg2rad(4.91))])
+    p = np.array([y+.7,z-.9,.014,-.009,1.3,.8,-.5,.004,-.006,
+                  radius_mm,np.tan(np.deg2rad(taper_deg))])
     if concentric:
         p[5:9] = 0
     truth = Model(x,p)

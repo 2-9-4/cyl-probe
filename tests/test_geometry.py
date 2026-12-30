@@ -7,12 +7,14 @@ from cyl_probe.geometry import surface_length, NOMINAL_TAPER, Model
 
 @pytest.mark.parametrize("concentric",[True,False])
 def test_recover(concentric):
-    truth,points = synthetic(concentric=concentric)
-    model,report = fit(points,[115,150,75])
+    geometry = dict(radius_mm=60.4,taper_deg=5.)
+    truth,points = synthetic(concentric=concentric,**geometry)
+    model,report = fit(points,[115,150,75],**geometry)
     assert report["status"] == "diagnostic_only", report
+    assert report["fit_mode"] == "fixed_geometry" and report["rank"] == 9
     assert report["rms_mm"] < .02
-    assert abs(model.p[9]-truth.p[9]) < .06
-    assert abs(model.p[10]-truth.p[10]) < .001
+    assert report["radius_mm"] == 60.4 and report["taper_deg"] == 5.
+    np.testing.assert_array_equal(model.p[9:],truth.p[9:])
     shaft_reference = truth.shaft_origin + truth.p[4]*truth.frame[:,0]
     assert np.linalg.norm(model.shaft_origin-shaft_reference) < .1
     assert np.linalg.norm(model.frame[:,0]-truth.frame[:,0]) < .002

@@ -35,13 +35,13 @@ def snapshot():
                             surface_radius_max=60.), xyz_limits=[[0.,400.]]*3)
 
 
-def scan(direction=1, concentric=False):
-    _, points = synthetic(concentric=concentric)
+def scan(direction=1, concentric=False, **geometry):
+    _, points = synthetic(concentric=concentric, **geometry)
     if direction == -1:
         points[:,0] = 400-points[:,0]
         points[:,3] *= -1
     return dict(rows=points.tolist(), seed=[115 if direction==1 else 285,150,75],
-                axial_direction=direction)
+                axial_direction=direction, **geometry)
 
 
 def file_job(tmp_path, options=None):
@@ -73,10 +73,11 @@ def test_same_file_refits_and_matches_fixed_export(tmp_path,monkeypatch,directio
     monkeypatch.setattr("cyl_probe.portable.audit_gcode",lambda *a: {"stock_rejections":{}})
     limits = limits_from_dict(read_object(LIMITS))
     outputs = []
+    geometry = dict(radius_mm=60.4,taper_deg=5.)
     for concentric in (True,False):
-        current = scan(direction,concentric)
+        current = scan(direction,concentric,**geometry)
         info,commands = prepare(recipe,current,limits,snapshot(),None)
-        profile = fit_machine(current["rows"],current["seed"],direction)
+        profile = fit_machine(current["rows"],current["seed"],direction,**geometry)
         model = model_from_profile(profile)
         dry = compile_job(job_from_dict(SOURCE),model,limits,rotary_radius=60.,process=Process(purge_cuff=True))
         expected = executable_gcode(dry,model,a_accel=300.,**TARGETS)

@@ -21,7 +21,7 @@ See the [design](docs/DESIGN.md), [handoff](AGENTS.md) and
 
 ## Geometry
 
-Nominal horizontal axis, large end at axial s=0, radius 60 mm, cylindrical reference collar s=0..15 mm, then 5 degree half-angle taper to s=230 mm (radius 41.190 mm). Nominal values are initialization/validation hints, not fixed calibration outputs. Axis can yaw/pitch; mandrel can be eccentric or tilted relative to the rotary shaft.
+The reference mandrel has a 60 mm radius, a 15 mm cylindrical collar and a 5 degree half-angle taper to s=230 mm (radius 41.190 mm). Calibration holds the radius and taper fixed. It estimates the collar-to-taper transition location, shaft yaw and pitch, and mandrel eccentricity and tilt relative to the shaft. The printer uses its configured radius and taper. For offline fitting, override the reference dimensions with `--radius-mm` and `--taper-deg`.
 
 ## Offline usage (Python 3.10+)
 

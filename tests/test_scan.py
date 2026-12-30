@@ -245,15 +245,17 @@ def test_cyl_fit_uses_buffered_rows_and_configured_seed(monkeypatch):
     s.loaded_scan=None
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=1
+    s.radius,s.taper_angle=60.4,5.
     seen={}
-    def fake_fit(rows,seed,max_rms,max_error):
-        seen.update(rows=rows,seed=seed,max_rms=max_rms,max_error=max_error)
+    def fake_fit(rows,seed,max_rms,max_error,**geometry):
+        seen.update(rows=rows,seed=seed,max_rms=max_rms,max_error=max_error,**geometry)
         return None,{"status":"diagnostic_only","sample_count":len(rows)}
     monkeypatch.setattr(calibration,"fit",fake_fit)
     cmd=FakeCommand()
     s.fit_scan(cmd)
     np.testing.assert_allclose(seen["seed"],(220.,25.,107.))
     assert len(seen["rows"])==44
+    assert (seen["radius_mm"],seen["taper_deg"])==(60.4,5.)
     assert "diagnostic_only" in cmd.messages[0]
 
 
@@ -264,8 +266,9 @@ def test_cyl_fit_allows_explicit_seed_override(monkeypatch):
     s.rows=[(1.,2.,3.,4.)]*44
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=1
+    s.radius,s.taper_angle=60.,5.
     seen={}
-    def fake_fit(rows,seed,*thresholds):
+    def fake_fit(rows,seed,*thresholds,**geometry):
         seen["seed"]=seed
         return None,{"status":"rejected"}
     monkeypatch.setattr(calibration,"fit",fake_fit)
@@ -280,8 +283,9 @@ def test_cyl_fit_reflects_negative_x_axis_and_angle(monkeypatch):
     s.rows=[(10.,20.,30.,90.)]*44
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=-1
+    s.radius,s.taper_angle=60.,5.
     seen={}
-    def fake_fit(rows,seed,*thresholds):
+    def fake_fit(rows,seed,*thresholds,**geometry):
         seen["rows"]=rows
         seen["seed"]=seed
         return None,{"status":"rejected","shaft_origin_mm":[-220.,25.,107.],
@@ -306,10 +310,11 @@ def test_cyl_fit_reads_saved_csv_without_buffered_rows(tmp_path,monkeypatch):
     s.rows=[]
     s.transition_x,s.shaft_y,s.shaft_z=220.,25.,107.
     s.axial_direction=1
+    s.radius,s.taper_angle=60.,5.
     path=tmp_path/"scan.csv"
     path.write_text("x,y,z,a\n"+"\n".join(["1,2,3,0"]*44)+"\n")
     seen={}
-    def fake_fit(rows,seed,*thresholds):
+    def fake_fit(rows,seed,*thresholds,**geometry):
         seen["rows"]=rows
         return None,{"status":"rejected"}
     monkeypatch.setattr(calibration,"fit",fake_fit)
@@ -644,6 +649,7 @@ def test_fit_holds_out_intermediate_angles_for_reverse_x():
     s.loaded_scan = None
     s.transition_x,s.shaft_y,s.shaft_z = -115.,150.,75.
     s.axial_direction = -1
+    s.radius,s.taper_angle = 60.,5.
     extra = [(angle, truth.point(50,angle,angle)) for angle in (45,135,225,315)]
     s.rows = (points * [-1,1,1,-1]).tolist()
     s.rows.extend((-point[0],point[1],point[2],-angle) for angle,point in extra)
@@ -681,12 +687,13 @@ def test_load_saved_scan_keeps_motion_state_and_selects_diagnostics(tmp_path):
     import json
     from cyl_probe.fixtures import synthetic
 
-    _,points = synthetic()
+    _,points = synthetic(radius_mm=60.4,taper_deg=5.1)
     s = setup_fixture()
     s.loaded_scan = None
     s.cold_probe_active = False
     s.transition_x,s.shaft_y,s.shaft_z = 115.,150.,75.
     s.axial_direction = 1
+    s.radius,s.taper_angle = 60.4,5.1
     s.rows = [(1.,2.,3.,0.)]
     s.points = [(1.,2.,3.,0.),(4.,5.,6.,90.)]
     s.index = 1
@@ -698,11 +705,14 @@ def test_load_saved_scan_keeps_motion_state_and_selects_diagnostics(tmp_path):
     assert not s.armed and not s.test_passed and s.index == 1
     assert s.rows == [(1.,2.,3.,0.)] and s.axial_direction == 1
     assert s.get_status(0)["completed_scan"]["path"] == str(scan)
+    assert s.get_status(0)["completed_scan"]["radius_mm"] == 60.4
+    s.radius,s.taper_angle = 61.,5.
 
     fit_cmd = FakeCommand()
     s.fit_scan(fit_cmd)
     fit = json.loads(fit_cmd.messages[0].split("\n",1)[1])
     assert fit["status"] == "diagnostic_only" and fit["axial_direction"] == -1
+    assert (fit["radius_mm"],fit["taper_deg"]) == (60.4,5.1)
     assert fit["sample_count"] == len(points) and str(scan) in fit["source"]
 
     invalid = tmp_path/"invalid.csv"

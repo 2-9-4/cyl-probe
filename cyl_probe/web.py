@@ -19,7 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from .calibration import fit_machine
+from .calibration import fit_completed_scan
 from .geometry import Model
 from .portable import encode_job, job_parameters
 from .print_export import executable_gcode
@@ -107,7 +107,7 @@ class Profiles:
                 return
             if scan != self.seen_scan:
                 try:
-                    profile = fit_machine(scan["rows"],scan["seed"],scan["axial_direction"])
+                    profile = fit_completed_scan(scan)
                     if profile["reasons"]:
                         raise ValueError(", ".join(profile["reasons"]))
                     profile["source"] = ("Loaded scan: "+Path(scan["path"]).name
